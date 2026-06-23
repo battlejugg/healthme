@@ -1,0 +1,385 @@
+package com.example.healthme
+
+import android.content.Context
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.healthme.BuildConfig
+import com.example.healthme.auth.AdminAuthMiddleware
+import com.example.healthme.auth.AdminForgotPasswordScreen
+import com.example.healthme.auth.AdminLoginDialog
+import com.example.healthme.auth.AdminRegisterScreen
+import kotlinx.coroutines.launch
+
+data class ProfileMenuItem(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val icon: androidx.compose.ui.graphics.vector.ImageVector,
+    val route: String? = null
+)
+
+@Composable
+fun MyProfileScreen(userId: Int, onNavigateToAnimationTest: (() -> Unit)? = null) {
+    val db = AppDatabase.instance
+    var user by remember { mutableStateOf<User?>(null) }
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    var showAdminPanel by remember { mutableStateOf(false) }
+    var showForgotPassword by remember { mutableStateOf(false) }
+    var showRegisterAdmin by remember { mutableStateOf(false) }
+
+    LaunchedEffect(userId) {
+        scope.launch {
+            user = db.userDao().getUserById(userId)
+        }
+    }
+
+    // Admin mode state (only available in debug builds)
+    var isAdminMode by remember { mutableStateOf(AdminAuthMiddleware.isAuthenticated()) }
+    var showAdminLogin by remember { mutableStateOf(false) }
+
+    fun setAdminMode(enabled: Boolean) {
+        if (enabled) {
+            AdminAuthMiddleware.login(context, "admin", "admin123")
+        } else {
+            AdminAuthMiddleware.logout(context)
+        }
+        isAdminMode = AdminAuthMiddleware.isAuthenticated()
+    }
+
+    val baseMenuItems = listOf(
+        ProfileMenuItem("profile", "个人信息", "查看和编辑个人资料", Icons.Default.Person, null),
+        ProfileMenuItem("health_data", "健康数据", "步数、睡眠、饮食记录", Icons.Default.Favorite, null),
+        ProfileMenuItem("game_records", "游戏记录", "掼蛋、24分游戏战绩", Icons.Default.SportsEsports, null),
+        ProfileMenuItem("settings", "设置", "应用设置和偏好", Icons.Default.Settings, null),
+        ProfileMenuItem("about", "关于我们", "版本信息和帮助", Icons.Default.Info, null),
+        ProfileMenuItem("animation_test", "动画效果测试", "查看所有动态图标效果", Icons.Default.AutoAwesome, null)
+    )
+
+    val menuItems = if (isAdminMode && BuildConfig.DEBUG_MODE) {
+        baseMenuItems + listOf(
+            ProfileMenuItem("admin_panel", "管理员面板", "数据管理和系统控制", Icons.Default.AdminPanelSettings, null)
+        )
+    } else {
+        baseMenuItems
+    }
+
+    Scaffold(
+        topBar = {
+            Surface(
+                color = MaterialTheme.colorScheme.primary,
+                tonalElevation = 4.dp
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "我的",
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                    IconButton(onClick = {}) {
+                        AnimatedIcon(
+                            icon = Icons.Default.Settings,
+                            color = Color.White,
+                            animationType = IconAnimationType.Rotating,
+                            size = 24.dp,
+                            enableBackground = false
+                        )
+                    }
+                }
+            }
+        }
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+        ) {
+            // User info header
+            item {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer
+                    ),
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(20.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(70.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = user?.username?.firstOrNull()?.toString() ?: "U",
+                                fontSize = 28.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(16.dp))
+                        Column {
+                            Text(
+                                text = user?.username ?: "用户",
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "ID: ${user?.phone ?: "未设置"}",
+                                fontSize = 14.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Stats cards
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    StatCard(title = "步数", value = "8,520", icon = Icons.Default.DirectionsWalk, color = Color(0xFF4CAF50), modifier = Modifier.weight(1f))
+                    StatCard(title = "睡眠", value = "7.5h", icon = Icons.Default.Bedtime, color = Color(0xFF2196F3), modifier = Modifier.weight(1f))
+                    StatCard(title = "游戏", value = "12", icon = Icons.Default.SportsEsports, color = Color(0xFFFF5722), modifier = Modifier.weight(1f))
+                }
+                Spacer(modifier = Modifier.height(16.dp))
+            }
+
+            // Menu items
+            items(menuItems.size) { index ->
+                val item = menuItems[index]
+                ProfileMenuItemRow(item = item, onClick = {
+                    when (item.id) {
+                        "animation_test" -> onNavigateToAnimationTest?.invoke()
+                        "admin_panel" -> { showAdminPanel = true }
+                        "about" -> {
+                            android.util.Log.d("MyProfileScreen", "About clicked, DEBUG_MODE=${BuildConfig.DEBUG_MODE}")
+                            // Only trigger admin login in debug mode
+                            if (BuildConfig.DEBUG_MODE == true) {
+                                android.util.Log.d("MyProfileScreen", "Showing admin login dialog")
+                                showAdminLogin = true
+                            }
+                        }
+                    }
+                })
+                if (index < menuItems.size - 1) {
+                    Divider(modifier = Modifier.padding(horizontal = 16.dp))
+                }
+            }
+
+            // Admin logout (only visible in admin mode + debug mode)
+            if (isAdminMode && BuildConfig.DEBUG_MODE) {
+                item {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = { setAdminMode(false) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        AnimatedIcon(
+                            icon = Icons.Default.LockOpen,
+                            color = MaterialTheme.colorScheme.error,
+                            animationType = IconAnimationType.Breathing,
+                            size = 20.dp,
+                            enableBackground = false
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("退出管理员模式", fontSize = 16.sp, color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
+
+            // Logout button
+            item {
+                Spacer(modifier = Modifier.height(24.dp))
+                Button(
+                    onClick = { /* Handle logout */ },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFFFF1744)
+                    ),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    AnimatedIcon(
+                        icon = Icons.Default.Logout,
+                        color = Color.White,
+                        animationType = IconAnimationType.Bouncing,
+                        size = 20.dp,
+                        enableBackground = false
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("退出登录", fontSize = 16.sp)
+                }
+                Spacer(modifier = Modifier.height(32.dp))
+            }
+        }
+    }
+
+    // Admin login dialog
+    if (showAdminLogin) {
+        AdminLoginDialog(
+            onDismiss = { showAdminLogin = false },
+            onLoginSuccess = {
+                showAdminLogin = false
+                isAdminMode = true
+            },
+            onForgotPassword = {
+                showAdminLogin = false
+                showForgotPassword = true
+            },
+            onRegisterNewAdmin = {
+                showAdminLogin = false
+                showRegisterAdmin = true
+            }
+        )
+    }
+
+    // Forgot password screen
+    if (showForgotPassword) {
+        AdminForgotPasswordScreen(
+            onBack = {
+                showForgotPassword = false
+                showAdminLogin = true
+            },
+            onPasswordReset = {
+                showForgotPassword = false
+                showAdminLogin = true
+            }
+        )
+    }
+
+    // Register new admin screen
+    if (showRegisterAdmin) {
+        AdminRegisterScreen(
+            onBack = {
+                showRegisterAdmin = false
+                showAdminLogin = true
+            },
+            onRegisterSuccess = {
+                showRegisterAdmin = false
+                showAdminLogin = true
+            }
+        )
+    }
+
+    // Admin panel screen
+    if (showAdminPanel) {
+        AdminPanelScreen(
+            onBack = { showAdminPanel = false }
+        )
+    }
+}
+
+@Composable
+fun StatCard(title: String, value: String, icon: androidx.compose.ui.graphics.vector.ImageVector, color: Color, modifier: Modifier = Modifier) {
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        shape = RoundedCornerShape(12.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            AnimatedIcon(
+                icon = icon,
+                color = color,
+                animationType = IconAnimationType.Breathing,
+                size = 24.dp,
+                enableBackground = false
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = value,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = title,
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+fun ProfileMenuItemRow(item: ProfileMenuItem, onClick: (() -> Unit)? = null) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onClick?.invoke() }
+            .padding(16.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        AnimatedIcon(
+            icon = item.icon,
+            color = MaterialTheme.colorScheme.primary,
+            animationType = IconAnimationType.Breathing,
+            size = 24.dp,
+            enableBackground = false
+        )
+        Spacer(modifier = Modifier.width(16.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = item.title,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Medium
+            )
+            Text(
+                text = item.subtitle,
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        AnimatedIcon(
+            icon = Icons.Default.ChevronRight,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            animationType = IconAnimationType.Breathing,
+            size = 20.dp,
+            enableBackground = false
+        )
+    }
+}

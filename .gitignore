@@ -1,0 +1,89 @@
+# 构建输出
+*.apk
+*.aab
+*.ap_
+*.dex
+build/
+.gradle/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# 日志文件
+*.log
+*.txt
+!README.txt
+
+# 测试输出
+test_*.txt
+test_*.log
+integration_test_*.txt
+build_*.txt
+build_*.log
+
+# 截图和测试图片
+*.png
+!app/src/main/res/mipmap-*/ic_launcher.png
+
+# 数据库文件
+*.db
+*.db-shm
+*.db-wal
+healthme_db*
+
+# IDE 文件
+.idea/
+*.iml
+*.iws
+*.ipr
+.vscode/
+
+# 本地配置
+local.properties
+*.local
+
+# 临时文件
+*.tmp
+*.temp
+~*
+
+# 脚本文件（除了必要的）
+*.ps1
+*.bat
+*.sh
+!gradlew
+!gradlew.bat
+
+# 测试脚本
+test_*.ps1
+test_*.js
+auto_test*.ps1
+generate_report.ps1
+fix_*.ps1
+final_steps.ps1
+
+# JavaScript 测试文件
+*_test.js
+*_test.py
+latency_*.js
+
+# SQL 测试文件
+test_*.sql
+insert_*.sql
+
+# XML 测试文件
+ui*.xml
+*_dump.xml
+
+# 文档（除了 README）
+*.md
+!README.md
+
+# 压缩包
+*.zip
+
+# 其他临时文件
+*.bak
+*.swp
+*.swo
+*#
