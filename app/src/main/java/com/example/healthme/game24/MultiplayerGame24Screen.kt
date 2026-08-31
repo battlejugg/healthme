@@ -28,7 +28,7 @@ import kotlinx.coroutines.launch
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MultiplayerGame24Screen(
-    userId: String,
+    @Suppress("UNUSED_PARAMETER") userId: String,
     onBack: () -> Unit,
     wsManager: Game24WebSocketManager
 ) {

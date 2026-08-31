@@ -37,7 +37,7 @@ data class FeedItem(
 )
 
 @Composable
-fun HomeScreen(userId: Int) {
+fun HomeScreen(@Suppress("UNUSED_PARAMETER") userId: Int) {
     val feedItems = remember {
         listOf(
             FeedItem(1, "今日步数达标", "恭喜你完成了今日8000步目标！继续保持健康的生活方式。", "健康助手", 128, Color(0xFF4CAF50), Icons.Default.DirectionsWalk, IconAnimationType.Bouncing),

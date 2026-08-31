@@ -208,6 +208,24 @@ fun MainPlatformScreen(userId: Int) {
                     wsManager = wsManager
                 )
             }
+
+            // 象棋模块安装引导路由（AppsScreen 使用本内嵌 NavHost，必须在此注册）
+            composable(
+                "chess_install/{userId}",
+                arguments = listOf(navArgument("userId") { type = NavType.IntType })
+            ) {
+                val userId = it.arguments?.getInt("userId") ?: 0
+                ChessModuleInstallScreen(
+                    onInstalled = {
+                        navController.navigate("chess_mode/$userId") {
+                            popUpTo("chess_install/$userId") { inclusive = true }
+                        }
+                    },
+                    onBack = { navController.popBackStack() }
+                )
+            }
+            // 象棋游戏路由：chess 是动态特性模块，通过反射注册（模块未安装时静默跳过）
+            registerChessNavGraph(navController)
         }
     }
 }

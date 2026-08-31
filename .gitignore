@@ -53,6 +53,7 @@ local.properties
 *.sh
 !gradlew
 !gradlew.bat
+!backend/scripts/*.ps1
 
 # 测试脚本
 test_*.ps1
@@ -78,6 +79,26 @@ ui*.xml
 # 文档（除了 README）
 *.md
 !README.md
+# backend 文档纳入管理
+!backend/DEPLOY.md
+
+# 签名密钥（绝不提交）
+*.jks
+*.keystore
+
+# 依赖目录
+node_modules/
+
+# 临时调试产物
+screenshots/
+screenshots_v5/
+logs/
+app/release/
+*_dump*.xml
+contact_dump*.xml
+window_dump*.xml
+*_report.html
+test_*.py
 
 # 压缩包
 *.zip

@@ -1,0 +1,18 @@
+{
+  "name": "healthme-mock-server",
+  "version": "1.0.0",
+  "description": "Mock server for HealthMe game testing",
+  "main": "cluster.js",
+  "scripts": {
+    "start": "node cluster.js",
+    "start:single": "node server.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "express": "^4.18.2",
+    "socket.io": "^4.7.2",
+    "socket.io-client": "^4.8.3",
+    "redis": "^4.6.10",
+    "@socket.io/redis-adapter": "^8.2.1"
+  }
+}

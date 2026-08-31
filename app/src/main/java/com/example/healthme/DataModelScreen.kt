@@ -240,7 +240,8 @@ suspend fun initializeFactorModels(db: AppDatabase) {
         LifespanFactorModel("sunExposure", "晒太阳", "加1到2岁", "维生素D合成", 1, 18, "[{\"score\":0,\"label\":\"不晒\"},{\"score\":1,\"label\":\"偶尔\"},{\"score\":2,\"label\":\"经常\"}]")
     )
     
-    models.forEach { model ->
-        db.lifespanDao().insertFactorModel(model)
-    }
+    val startTime = System.currentTimeMillis()
+    db.lifespanDao().insertFactorModels(models)
+    val elapsed = System.currentTimeMillis() - startTime
+    android.util.Log.d("BatchWritePerf", "insertFactorModels: ${models.size} models in ${elapsed}ms (batch)")
 }

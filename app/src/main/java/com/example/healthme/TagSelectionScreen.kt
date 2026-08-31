@@ -61,10 +61,11 @@ fun TagSelectionScreen(userId: Int, onComplete: () -> Unit) {
                     
                     android.util.Log.d("TagSelection", "Deleting all tags for userId: $userId")
                     db.userTagDao().deleteAllTags(userId)
-                    selectedTags.forEach { tag ->
-                        android.util.Log.d("TagSelection", "Inserting tag: $tag for userId: $userId")
-                        db.userTagDao().insertTag(UserTag(userId = userId, tag = tag))
-                    }
+                    val tagsToInsert = selectedTags.map { tag -> UserTag(userId = userId, tag = tag) }
+                    val startTime = System.currentTimeMillis()
+                    db.userTagDao().insertTags(tagsToInsert)
+                    val elapsed = System.currentTimeMillis() - startTime
+                    android.util.Log.d("BatchWritePerf", "insertTags: ${tagsToInsert.size} tags in ${elapsed}ms (batch)")
                     android.util.Log.d("TagSelection", "Saved ${selectedTags.size} tags for user $userId: ${selectedTags.joinToString(", ")}")
                     // Verify tags were saved
                     val savedTags = db.userTagDao().getTagNames(userId)

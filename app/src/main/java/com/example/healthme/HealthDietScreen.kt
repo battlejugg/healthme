@@ -22,15 +22,20 @@ data class TasteOption(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun HealthDietScreen(navController: NavController, userId: Int) {
+fun HealthDietScreen(navController: NavController, @Suppress("UNUSED_PARAMETER") userId: Int) {
     val tasteOptions = remember {
-        listOf(
-            TasteOption("salty", "咸度", "调节食物咸淡偏好"),
-            TasteOption("spicy", "辣度", "调节食物辛辣偏好"),
-            TasteOption("sweet", "甜度", "调节食物甜腻偏好"),
-            TasteOption("bitter", "苦度", "调节食物苦涩偏好"),
-            TasteOption("sour", "酸度", "调节食物酸爽偏好")
-        )
+        try {
+            listOf(
+                TasteOption("salty", "咸度", "调节食物咸淡偏好"),
+                TasteOption("spicy", "辣度", "调节食物辛辣偏好"),
+                TasteOption("sweet", "甜度", "调节食物甜腻偏好"),
+                TasteOption("bitter", "苦度", "调节食物苦涩偏好"),
+                TasteOption("sour", "酸度", "调节食物酸爽偏好")
+            )
+        } catch (e: Exception) {
+            e.printStackTrace()
+            emptyList()
+        }
     }
 
     Scaffold(
@@ -38,7 +43,13 @@ fun HealthDietScreen(navController: NavController, userId: Int) {
             TopAppBar(
                 title = { Text("饮食习惯") },
                 navigationIcon = {
-                    IconButton(onClick = { navController.popBackStack() }) {
+                    IconButton(onClick = {
+                        try {
+                            navController.popBackStack()
+                        } catch (e: Exception) {
+                            e.printStackTrace()
+                        }
+                    }) {
                         Text("←", style = MaterialTheme.typography.headlineMedium)
                     }
                 }

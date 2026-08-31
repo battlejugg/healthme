@@ -1,0 +1,31 @@
+{
+  "testTime": "2026-07-16T11:34:04.115Z",
+  "totalUsers": 5000,
+  "workerPorts": [
+    9090,
+    9091,
+    9092,
+    9093
+  ],
+  "duration": "248.31s",
+  "connections": {
+    "successful": 5000,
+    "authenticated": 5000,
+    "errors": 0,
+    "avgLatency": "51ms",
+    "maxLatency": "87ms",
+    "p50": "49ms",
+    "p90": "60ms",
+    "p95": "63ms",
+    "p99": "73ms"
+  },
+  "operations": {
+    "roomsCreated": 1250,
+    "gamesStarted": 875,
+    "cardsPlayed": 1726,
+    "passTurns": 1774,
+    "chatSent": 3500
+  },
+  "grade": "S",
+  "issues": []
+}

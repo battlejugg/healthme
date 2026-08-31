@@ -18,12 +18,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import kotlinx.coroutines.launch
 
 data class FriendItem(
     val id: Int,
     val friendId: Int,
     val username: String,
+    val avatarUrl: String = "",
     val matchedTags: List<String>,
     val lastMessage: String,
     val time: String,
@@ -63,6 +65,7 @@ fun FriendListScreen(userId: Int, onNavigateToMatch: () -> Unit) {
                     id = friend.id,
                     friendId = friendUserId,
                     username = user?.username ?: "用户$friendUserId",
+                    avatarUrl = user?.avatarUrl ?: "",
                     matchedTags = matchedTags,
                     lastMessage = "匹配标签: ${matchedTags.joinToString(", ")}",
                     time = "刚刚",
@@ -143,19 +146,29 @@ fun FriendListItem(friend: FriendItem) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             // Avatar
-            Box(
-                modifier = Modifier
-                    .size(50.dp)
-                    .clip(CircleShape)
-                    .background(friend.color),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = friend.username.firstOrNull()?.toString() ?: "F",
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White
+            if (friend.avatarUrl.isNotEmpty()) {
+                AsyncImage(
+                    model = friend.avatarUrl,
+                    contentDescription = "${friend.username}的头像",
+                    modifier = Modifier
+                        .size(50.dp)
+                        .clip(CircleShape)
                 )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(50.dp)
+                        .clip(CircleShape)
+                        .background(friend.color),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = friend.username.firstOrNull()?.toString() ?: "F",
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                }
             }
             
             Spacer(modifier = Modifier.width(12.dp))

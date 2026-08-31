@@ -49,7 +49,9 @@ fun AppsScreen(userId: Int, onNavigate: (String) -> Unit) {
     val gameApps = remember {
         listOf(
             AppItem("guandan", "掼蛋", "经典扑克游戏", Icons.Default.Casino, Color(0xFFFF5722), "guandan_mode/$userId", IconAnimationType.Bouncing),
-            AppItem("game24", "24分", "数学益智游戏", Icons.Default.Calculate, Color(0xFF00BCD4), "game24_mode/$userId", IconAnimationType.Pulsing)
+            AppItem("game24", "24分", "数学益智游戏", Icons.Default.Calculate, Color(0xFF00BCD4), "game24_mode/$userId", IconAnimationType.Pulsing),
+            // 象棋为动态特性模块：路由到安装引导页，已安装时会自动跳转至模式选择
+            AppItem("chess", "象棋", "中国象棋·按需下载", Icons.Default.Extension, Color(0xFF795548), "chess_install/$userId", IconAnimationType.Rotating)
         )
     }
 

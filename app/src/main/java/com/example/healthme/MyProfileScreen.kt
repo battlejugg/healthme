@@ -5,8 +5,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -19,6 +21,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import com.example.healthme.BuildConfig
 import com.example.healthme.auth.AdminAuthMiddleware
 import com.example.healthme.auth.AdminForgotPasswordScreen
@@ -35,7 +38,7 @@ data class ProfileMenuItem(
 )
 
 @Composable
-fun MyProfileScreen(userId: Int, onNavigateToAnimationTest: (() -> Unit)? = null) {
+fun MyProfileScreen(userId: Int, navController: androidx.navigation.NavController? = null, onNavigateToAnimationTest: (() -> Unit)? = null) {
     val db = AppDatabase.instance
     var user by remember { mutableStateOf<User?>(null) }
     val scope = rememberCoroutineScope()
@@ -43,6 +46,7 @@ fun MyProfileScreen(userId: Int, onNavigateToAnimationTest: (() -> Unit)? = null
     var showAdminPanel by remember { mutableStateOf(false) }
     var showForgotPassword by remember { mutableStateOf(false) }
     var showRegisterAdmin by remember { mutableStateOf(false) }
+    var showEditProfile by remember { mutableStateOf(false) }
 
     LaunchedEffect(userId) {
         scope.launch {
@@ -134,31 +138,55 @@ fun MyProfileScreen(userId: Int, onNavigateToAnimationTest: (() -> Unit)? = null
                             .padding(20.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(70.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primary),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = user?.username?.firstOrNull()?.toString() ?: "U",
-                                fontSize = 28.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White
+                        if (!user?.avatarUrl.isNullOrEmpty()) {
+                            AsyncImage(
+                                model = user?.avatarUrl,
+                                contentDescription = "用户头像",
+                                modifier = Modifier
+                                    .size(70.dp)
+                                    .clip(CircleShape)
                             )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(70.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primary),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = user?.username?.firstOrNull()?.toString() ?: "U",
+                                    fontSize = 28.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White
+                                )
+                            }
                         }
                         Spacer(modifier = Modifier.width(16.dp))
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = user?.username ?: "用户",
                                 fontSize = 20.sp,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "ID: ${user?.phone ?: "未设置"}",
+                                text = "手机号: ${user?.phone ?: "未设置"}",
                                 fontSize = 14.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (!user?.email.isNullOrEmpty()) {
+                                Text(
+                                    text = "邮箱: ${user?.email}",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        IconButton(onClick = { showEditProfile = true }) {
+                            Icon(
+                                Icons.Default.Edit,
+                                contentDescription = "编辑",
+                                tint = MaterialTheme.colorScheme.primary
                             )
                         }
                     }
@@ -185,6 +213,8 @@ fun MyProfileScreen(userId: Int, onNavigateToAnimationTest: (() -> Unit)? = null
                 val item = menuItems[index]
                 ProfileMenuItemRow(item = item, onClick = {
                     when (item.id) {
+                        "profile" -> { showEditProfile = true }
+                        "settings" -> navController?.navigate("settings/$userId")
                         "animation_test" -> onNavigateToAnimationTest?.invoke()
                         "admin_panel" -> { showAdminPanel = true }
                         "about" -> {
@@ -254,6 +284,21 @@ fun MyProfileScreen(userId: Int, onNavigateToAnimationTest: (() -> Unit)? = null
         }
     }
 
+    // 编辑个人信息对话框
+    if (showEditProfile && user != null) {
+        EditProfileDialog(
+            user = user!!,
+            onDismiss = { showEditProfile = false },
+            onSave = { updatedUser ->
+                scope.launch {
+                    db.userDao().updateUser(updatedUser)
+                    user = updatedUser
+                    showEditProfile = false
+                }
+            }
+        )
+    }
+
     // Admin login dialog
     if (showAdminLogin) {
         AdminLoginDialog(
@@ -307,6 +352,203 @@ fun MyProfileScreen(userId: Int, onNavigateToAnimationTest: (() -> Unit)? = null
             onBack = { showAdminPanel = false }
         )
     }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun EditProfileDialog(
+    user: User,
+    onDismiss: () -> Unit,
+    onSave: (User) -> Unit
+) {
+    var phone by remember { mutableStateOf(user.phone) }
+    var username by remember { mutableStateOf(user.username) }
+    var email by remember { mutableStateOf(user.email) }
+    var password by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
+    var avatarUrl by remember { mutableStateOf(user.avatarUrl) }
+    var showPassword by remember { mutableStateOf(false) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("编辑个人信息") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                // 头像预览
+                if (avatarUrl.isNotEmpty()) {
+                    AsyncImage(
+                        model = avatarUrl,
+                        contentDescription = "头像预览",
+                        modifier = Modifier
+                            .size(80.dp)
+                            .clip(CircleShape)
+                            .align(Alignment.CenterHorizontally)
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(80.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary)
+                            .align(Alignment.CenterHorizontally),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = username.firstOrNull()?.toString() ?: "U",
+                            fontSize = 32.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = avatarUrl,
+                    onValueChange = { avatarUrl = it },
+                    label = { Text("头像URL") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true
+                )
+
+                OutlinedTextField(
+                    value = phone,
+                    onValueChange = { phone = it },
+                    label = { Text("手机号码") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    leadingIcon = {
+                        Icon(Icons.Default.Phone, contentDescription = null)
+                    }
+                )
+
+                OutlinedTextField(
+                    value = username,
+                    onValueChange = { username = it },
+                    label = { Text("昵称") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    leadingIcon = {
+                        Icon(Icons.Default.Person, contentDescription = null)
+                    }
+                )
+
+                OutlinedTextField(
+                    value = email,
+                    onValueChange = { email = it },
+                    label = { Text("联系邮箱") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    leadingIcon = {
+                        Icon(Icons.Default.Email, contentDescription = null)
+                    }
+                )
+
+                Divider(modifier = Modifier.padding(vertical = 8.dp))
+
+                Text(
+                    text = "修改密码（可选）",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    label = { Text("新密码") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    visualTransformation = if (showPassword) {
+                        androidx.compose.ui.text.input.VisualTransformation.None
+                    } else {
+                        androidx.compose.ui.text.input.PasswordVisualTransformation()
+                    },
+                    trailingIcon = {
+                        IconButton(onClick = { showPassword = !showPassword }) {
+                            Icon(
+                                imageVector = if (showPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                contentDescription = if (showPassword) "隐藏密码" else "显示密码"
+                            )
+                        }
+                    },
+                    leadingIcon = {
+                        Icon(Icons.Default.Lock, contentDescription = null)
+                    }
+                )
+
+                OutlinedTextField(
+                    value = confirmPassword,
+                    onValueChange = { confirmPassword = it },
+                    label = { Text("确认新密码") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    visualTransformation = if (showPassword) {
+                        androidx.compose.ui.text.input.VisualTransformation.None
+                    } else {
+                        androidx.compose.ui.text.input.PasswordVisualTransformation()
+                    },
+                    leadingIcon = {
+                        Icon(Icons.Default.Lock, contentDescription = null)
+                    }
+                )
+
+                if (errorMessage != null) {
+                    Text(
+                        text = errorMessage!!,
+                        color = MaterialTheme.colorScheme.error,
+                        fontSize = 12.sp
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    // 验证输入
+                    if (phone.isBlank()) {
+                        errorMessage = "手机号码不能为空"
+                        return@Button
+                    }
+                    if (username.isBlank()) {
+                        errorMessage = "昵称不能为空"
+                        return@Button
+                    }
+                    if (password.isNotEmpty() && password != confirmPassword) {
+                        errorMessage = "两次输入的密码不一致"
+                        return@Button
+                    }
+                    if (password.isNotEmpty() && password.length < 6) {
+                        errorMessage = "密码长度至少6位"
+                        return@Button
+                    }
+
+                    // 更新用户信息
+                    val updatedUser = user.copy(
+                        phone = phone,
+                        username = username,
+                        email = email,
+                        avatarUrl = avatarUrl,
+                        loginPassword = if (password.isNotEmpty()) password else user.loginPassword,
+                        userPassword = if (password.isNotEmpty()) password else user.userPassword
+                    )
+                    onSave(updatedUser)
+                }
+            ) {
+                Text("保存")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("取消")
+            }
+        }
+    )
 }
 
 @Composable

@@ -13,7 +13,7 @@ import java.util.*
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun HealthStepsScreen(userId: Int, onBack: () -> Unit = {}) {
+fun HealthStepsScreen(@Suppress("UNUSED_PARAMETER") userId: Int, onBack: () -> Unit = {}) {
     val context = LocalContext.current
     val stepCounter = remember { StepCounter(context) }
     val steps by stepCounter.stepCount.collectAsState()
@@ -27,9 +27,13 @@ fun HealthStepsScreen(userId: Int, onBack: () -> Unit = {}) {
     LaunchedEffect(steps) {
         if (steps > 0) {
             scope.launch {
-                val today = db.stepDao().getTodaySteps(userId, date)
-                if (today == null) db.stepDao().insertStep(StepData(userId = userId, date = date, steps = steps))
-                else db.stepDao().updateStep(today.copy(steps = steps))
+                try {
+                    val today = db.stepDao().getTodaySteps(userId, date)
+                    if (today == null) db.stepDao().insertStep(StepData(userId = userId, date = date, steps = steps))
+                    else db.stepDao().updateStep(today.copy(steps = steps))
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                }
             }
         }
     }

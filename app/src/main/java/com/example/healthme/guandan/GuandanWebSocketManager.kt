@@ -1,6 +1,7 @@
 package com.example.healthme.guandan
 
 import android.util.Log
+import com.example.healthme.ServerConfig
 import com.google.gson.Gson
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
@@ -16,10 +17,7 @@ import org.json.JSONObject
 class GuandanWebSocketManager {
     companion object {
         private const val TAG = "GuandanWebSocket"
-        // 服务器地址 - 支持 IP 或域名，开发环境使用局域网 IP，生产环境改为域名
-        private const val SERVER_URL = "http://10.0.2.2:9090" // 开发环境：局域网 IP
-        // private const val SERVER_URL = "http://10.0.2.2:9090" // 模拟器访问宿主机本地服务器
-        // private const val SERVER_URL = "https://guandan.example.com" // 生产环境：域名（需改为实际域名）
+        
         private const val MAX_RECONNECT_ATTEMPTS = 5
         private const val BASE_RECONNECT_DELAY_MS = 1000L // 基础延迟 1 秒
     }
@@ -81,7 +79,8 @@ class GuandanWebSocketManager {
         var callbackCalled = false
         
         try {
-            Log.d(TAG, "准备连接服务器: $SERVER_URL")
+            val serverUrl: String = ServerConfig.getServerUrl()
+            Log.d(TAG, "准备连接服务器: $serverUrl")
             
             val opts = IO.Options().apply {
                 reconnection = false
@@ -93,7 +92,7 @@ class GuandanWebSocketManager {
             }
 
             Log.d(TAG, "创建 socket 实例...")
-            socket = IO.socket(SERVER_URL, opts)
+            socket = IO.socket(serverUrl as String, opts)
             Log.d(TAG, "Socket 实例创建成功")
 
             socket?.on(Socket.EVENT_CONNECT) {

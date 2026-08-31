@@ -254,13 +254,20 @@ fun MatchUserCard(user: MatchUser, onAddFriend: () -> Unit) {
 suspend fun findMatchedUsers(db: AppDatabase, currentUserId: Int, myTags: List<String>): List<MatchUser> {
     // 获取所有用户
     val allUsers = db.userDao().getAllUsers()?.filter { it.id != currentUserId } ?: emptyList()
-    
+
+    // 批量查询所有用户的标签
+    val userIds = allUsers.map { it.id }
+    val allUserTags = db.userTagDao().getUserTagsByUserIds(userIds)
+
+    // 按 userId 分组
+    val tagsByUserId = allUserTags.groupBy { it.userId }
+
     val matchedUsers = mutableListOf<MatchUser>()
-    
+
     for (user in allUsers) {
-        val userTags = db.userTagDao().getTagNames(user.id)
+        val userTags = tagsByUserId[user.id]?.map { it.tag } ?: emptyList()
         val matched = myTags.intersect(userTags.toSet()).toList()
-        
+
         if (matched.isNotEmpty()) {
             matchedUsers.add(
                 MatchUser(
@@ -273,7 +280,7 @@ suspend fun findMatchedUsers(db: AppDatabase, currentUserId: Int, myTags: List<S
             )
         }
     }
-    
+
     // 按匹配数量排序
     return matchedUsers.sortedByDescending { it.matchCount }
 }

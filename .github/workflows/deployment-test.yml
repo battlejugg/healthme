@@ -1,0 +1,140 @@
+name: Deployment Verification Test
+
+on:
+  workflow_dispatch:
+    inputs:
+      server_url:
+        description: 'Server URL to test'
+        required: true
+        default: 'http://10.0.2.2:9090'
+      environment:
+        description: 'Environment (staging/production)'
+        required: true
+        default: 'staging'
+        type: choice
+        options:
+          - staging
+          - production
+  
+  # 在部署完成后自动触发
+  repository_dispatch:
+    types: [deployment-completed]
+
+jobs:
+  verify-restart-logic:
+    name: Verify Service Restart Logic
+    runs-on: windows-latest
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: mock_server/package-lock.json
+
+      - name: Install dependencies
+        working-directory: ./mock_server
+        run: npm ci
+
+      - name: Start service
+        working-directory: ./mock_server
+        run: |
+          Start-Process node -ArgumentList "server.js" -WindowStyle Hidden
+          Start-Sleep -Seconds 5
+        shell: pwsh
+
+      - name: Verify service is running
+        working-directory: ./mock_server
+        run: |
+          $maxRetries = 10
+          $retryCount = 0
+          $serverUrl = "${{ github.event.inputs.server_url || 'http://localhost:9090' }}"
+          
+          while ($retryCount -lt $maxRetries) {
+            try {
+              $response = Invoke-WebRequest -Uri "$serverUrl/health" -TimeoutSec 3 -UseBasicParsing
+              if ($response.StatusCode -eq 200) {
+                Write-Host "✓ Service is healthy"
+                exit 0
+              }
+            } catch {
+              Write-Host "Waiting for service... ($retryCount/$maxRetries)"
+              $retryCount++
+              Start-Sleep -Seconds 2
+            }
+          }
+          
+          Write-Error "Service failed to start"
+          exit 1
+        shell: pwsh
+
+      - name: Run deployment verification
+        working-directory: ./mock_server
+        run: |
+          Write-Host "========================================"
+          Write-Host "  Running Deployment Verification"
+          Write-Host "========================================"
+          
+          $serverUrl = "${{ github.event.inputs.server_url || 'http://localhost:9090' }}"
+          .\deployment-verify.ps1 -ServerUrl $serverUrl -ServerPath $PWD
+          
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "✓ Deployment verification PASSED"
+          } else {
+            Write-Error "✗ Deployment verification FAILED"
+            exit 1
+          }
+        shell: pwsh
+
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports-${{ github.run_number }}
+          path: |
+            mock_server/logs/stress-test-report.txt
+            mock_server/logs/stress-test-crash.log
+            mock_server/logs/deployment-verification-*.txt
+          retention-days: 30
+
+      - name: Notify deployment status
+        if: always()
+        run: |
+          $status = if ($LASTEXITCODE -eq 0) { "SUCCESS" } else { "FAILED" }
+          $env = "${{ github.event.inputs.environment || 'staging' }}"
+          $runUrl = "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          
+          Write-Host "========================================"
+          Write-Host "  Deployment Verification: $status"
+          Write-Host "========================================"
+          Write-Host "Environment: $env"
+          Write-Host "Run URL: $runUrl"
+          Write-Host "========================================"
+        shell: pwsh
+
+  # 可选：发送通知
+  notify:
+    name: Send Notification
+    needs: verify-restart-logic
+    if: always()
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Notify success
+        if: needs.verify-restart-logic.result == 'success'
+        run: |
+          echo "✓ Deployment verification PASSED"
+          echo "Environment: ${{ github.event.inputs.environment || 'staging' }}"
+          # 这里可以集成 Slack、邮件、钉钉等通知
+          
+      - name: Notify failure
+        if: needs.verify-restart-logic.result == 'failure'
+        run: |
+          echo "✗ Deployment verification FAILED"
+          echo "Environment: ${{ github.event.inputs.environment || 'staging' }}"
+          echo "Please check the logs: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          # 这里可以集成 Slack、邮件、钉钉等通知

@@ -1,6 +1,7 @@
 package com.example.healthme.game24
 
 import android.util.Log
+import com.example.healthme.ServerConfig
 import io.socket.client.IO
 import io.socket.client.Socket
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -14,10 +15,6 @@ import org.json.JSONObject
 class Game24WebSocketManager {
     companion object {
         private const val TAG = "Game24WebSocket"
-        // 服务器地址 - 支持 IP 或域名，开发环境使用局域网 IP，生产环境改为域名
-        private const val SERVER_URL = "http://10.0.2.2:9090" // 开发环境：局域网 IP
-        // private const val SERVER_URL = "http://10.0.2.2:9090" // 模拟器访问宿主机本地服务器
-        // private const val SERVER_URL = "https://game24.example.com" // 生产环境：域名（需改为实际域名）
         
         private const val MAX_RECONNECT_ATTEMPTS = 5
         private const val BASE_RECONNECT_DELAY_MS = 1000L
@@ -77,7 +74,8 @@ class Game24WebSocketManager {
                 transports = arrayOf("websocket")
                 auth = mapOf("userId" to userId, "username" to username, "gameType" to "game24")
             }
-            socket = IO.socket(SERVER_URL, opts)
+            val serverUrl: String = ServerConfig.getServerUrl()
+            socket = IO.socket(serverUrl as String, opts)
 
             socket?.on(Socket.EVENT_CONNECT) {
                 Log.d(TAG, "已连接到服务器")

@@ -1,0 +1,46 @@
+# HealthMe 生产环境部署测试 Docker 镜像
+FROM ubuntu:20.04
+
+# 避免交互式提示
+ENV DEBIAN_FRONTEND=noninteractive
+
+# 安装基础软件
+RUN apt-get update && apt-get install -y \
+    curl \
+    git \
+    nginx \
+    sudo \
+    && rm -rf /var/lib/apt/lists/*
+
+# 安装 Node.js 18.x
+RUN curl -fsSL https://deb.nodesource.com/setup_18.x | bash - \
+    && apt-get install -y nodejs
+
+# 安装 PM2
+RUN npm install -g pm2
+
+# 安装 Certbot
+RUN apt-get update && apt-get install -y certbot python3-certbot-nginx
+
+# 创建应用用户
+RUN useradd -m -s /bin/bash healthme \
+    && usermod -aG sudo healthme \
+    && echo "healthme ALL=(ALL) NOPASSWD:ALL" >> /etc/sudoers
+
+# 设置工作目录
+WORKDIR /home/healthme/healthme
+
+# 复制文件
+COPY --chown=healthme:healthme . /home/healthme/healthme/
+
+# 切换到应用用户
+USER healthme
+
+# 安装依赖
+RUN npm install
+
+# 暴露端口
+EXPOSE 9090
+
+# 默认命令
+CMD ["bash"]

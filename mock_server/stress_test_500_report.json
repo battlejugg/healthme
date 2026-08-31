@@ -1,0 +1,48 @@
+{
+  "testTime": "2026-07-16T12:17:31.965Z",
+  "serverUrl": "http://localhost:9090",
+  "totalUsers": 100,
+  "duration": "0.81s",
+  "connections": {
+    "successful": 100,
+    "authenticated": 100,
+    "errors": 0,
+    "avgLatency": "48ms",
+    "minLatency": "15ms",
+    "maxLatency": "66ms",
+    "p50": "52ms",
+    "p90": "61ms",
+    "p95": "62ms",
+    "p99": "66ms"
+  },
+  "guandan": {
+    "roomsCreated": 18,
+    "gamesStarted": 208,
+    "cardsPlayed": 3,
+    "passTurns": 1,
+    "playErrors": 2
+  },
+  "game24": {
+    "roomsCreated": 7,
+    "gamesStarted": 0,
+    "answers": 4
+  },
+  "chat": {
+    "sent": 70,
+    "received": 84
+  },
+  "throughput": {
+    "totalOps": 304,
+    "opsPerSecond": 375,
+    "avgOpLatency": "0ms",
+    "maxOpLatency": "1ms"
+  },
+  "stability": {
+    "disconnects": 100,
+    "totalErrors": 57,
+    "successRate": "100.0%",
+    "errorRate": "2.00%"
+  },
+  "grade": "S",
+  "issues": []
+}

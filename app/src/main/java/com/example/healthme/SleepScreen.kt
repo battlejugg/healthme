@@ -28,7 +28,7 @@ fun calculateSleepDuration(startTime: String, endTime: String): Float? {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SleepScreen(userId: Int, onBack: () -> Unit = {}) {
+fun SleepScreen(@Suppress("UNUSED_PARAMETER") userId: Int, onBack: () -> Unit = {}) {
     val scope = rememberCoroutineScope()
     val db = AppDatabase.instance
     val date = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())

@@ -185,39 +185,43 @@ fun FriendTabContent(userId: Int, reloadTrigger: Int, onNavigateToTagSelection: 
             hasTags = false
         } else {
             hasTags = true
-            val friendList = db.friendDao().getFriends(userId)
-            val friendItems = mutableListOf<FriendItem>()
 
-            val colors = listOf(
-                Color(0xFF4CAF50), Color(0xFF2196F3), Color(0xFFFF5722),
-                Color(0xFFFF9800), Color(0xFF9C27B0), Color(0xFFE91E63)
-            )
+            // 使用 Flow 查询好友列表，好友关系变化时自动更新
+            db.friendDao().getFriendsFlow(userId).collect { friendList ->
+                val friendUserIds = friendList.map { friend ->
+                    if (friend.userId == userId) friend.friendId else friend.userId
+                }.distinct()
 
-            // 批量查询所有好友的用户信息，避免 N+1 查询
-            val friendUserIds = friendList.map { friend ->
-                if (friend.userId == userId) friend.friendId else friend.userId
-            }.distinct()
-            val usersMap = db.userDao().getUsersByIds(friendUserIds).associateBy { it.id }
-
-            for ((index, friend) in friendList.withIndex()) {
-                val friendUserId = if (friend.userId == userId) friend.friendId else friend.userId
-                val user = usersMap[friendUserId]
-                val matchedTags = friend.matchedTags.split(",").filter { it.isNotEmpty() }
-
-                friendItems.add(
-                    FriendItem(
-                        id = friend.id,
-                        friendId = friendUserId,
-                        username = user?.username ?: "用户$friendUserId",
-                        matchedTags = matchedTags,
-                        lastMessage = "匹配标签: ${matchedTags.joinToString(", ")}",
-                        time = "刚刚",
-                        color = colors[index % colors.size]
+                // 获取用户数据（Flow 响应式）
+                db.userDao().getUsersByIdsFlow(friendUserIds).collect { users ->
+                    val usersMap = users.associateBy { it.id }
+                    val friendItems = mutableListOf<FriendItem>()
+                    val colors = listOf(
+                        Color(0xFF4CAF50), Color(0xFF2196F3), Color(0xFFFF5722),
+                        Color(0xFFFF9800), Color(0xFF9C27B0), Color(0xFFE91E63)
                     )
-                )
-            }
 
-            friends = friendItems
+                    for ((index, friend) in friendList.withIndex()) {
+                        val friendUserId = if (friend.userId == userId) friend.friendId else friend.userId
+                        val user = usersMap[friendUserId]
+                        val matchedTags = friend.matchedTags.split(",").filter { it.isNotEmpty() }
+
+                        friendItems.add(
+                            FriendItem(
+                                id = friend.id,
+                                friendId = friendUserId,
+                                username = user?.username ?: "用户$friendUserId",
+                                avatarUrl = user?.avatarUrl ?: "",
+                                matchedTags = matchedTags,
+                                lastMessage = "匹配标签: ${matchedTags.joinToString(", ")}",
+                                time = "刚刚",
+                                color = colors[index % colors.size]
+                            )
+                        )
+                    }
+                    friends = friendItems
+                }
+            }
         }
     }
 

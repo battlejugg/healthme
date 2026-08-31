@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Health Me</string>
+    <!-- 动态特性模块标题必须定义在 base 模块资源表中（bundletool 要求） -->
+    <string name="chess_module_title">象棋游戏</string>
 </resources>

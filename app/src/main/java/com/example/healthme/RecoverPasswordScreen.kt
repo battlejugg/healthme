@@ -13,15 +13,24 @@ import kotlinx.coroutines.launch
 fun RecoverPasswordScreen(navController: NavController) {
     var step by remember { mutableStateOf(1) }
     var phone by remember { mutableStateOf("") }
-    var securityQuestion by remember { mutableStateOf("") }
-    var securityAnswer by remember { mutableStateOf("") }
+    var sentCode by remember { mutableStateOf("") }
+    var codeInput by remember { mutableStateOf("") }
     var newPassword by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
     var msg by remember { mutableStateOf("") }
+    var countdown by remember { mutableStateOf(0) }
     var isSuccess by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val db = AppDatabase.instance
     val msgColor = if (isSuccess) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+
+    // 60 秒重发倒计时
+    LaunchedEffect(countdown) {
+        while (countdown > 0) {
+            kotlinx.coroutines.delay(1000)
+            countdown--
+        }
+    }
 
     Column(
         modifier = Modifier.fillMaxSize().padding(24.dp),
@@ -33,7 +42,7 @@ fun RecoverPasswordScreen(navController: NavController) {
 
         when (step) {
             1 -> {
-                Text("步骤 1/3：输入手机号", style = MaterialTheme.typography.titleMedium)
+                Text("步骤 1/2：验证手机号", style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(16.dp))
                 TextField(
                     value = phone,
@@ -41,66 +50,55 @@ fun RecoverPasswordScreen(navController: NavController) {
                     label = { Text("手机号") },
                     modifier = Modifier.fillMaxWidth()
                 )
-                Spacer(Modifier.height(24.dp))
-                Button(
+                Spacer(Modifier.height(12.dp))
+                OutlinedButton(
                     onClick = {
-                        if (phone.isBlank()) {
-                            msg = "请输入手机号"
-                        } else {
-                            scope.launch {
-                                val question = db.userDao().getSecurityQuestionByPhone(phone)
-                                if (question != null && question.isNotEmpty()) {
-                                    securityQuestion = question
-                                    step = 2
-                                    msg = ""
-                                } else {
-                                    msg = "该手机号未设置安全问题"
-                                }
+                        scope.launch {
+                            if (phone.isBlank()) {
+                                msg = "请输入手机号"
+                                return@launch
+                            }
+                            val user = db.userDao().findByPhone(phone)
+                            if (user == null) {
+                                msg = "该手机号未注册"
+                            } else {
+                                sentCode = VerificationCodeService.sendVerificationCode(phone, "forgot_password")
+                                msg = "验证码已发送（测试验证码: $sentCode）"
+                                isSuccess = true
+                                countdown = 60
                             }
                         }
                     },
+                    enabled = countdown == 0,
                     modifier = Modifier.fillMaxWidth()
-                ) { Text("下一步") }
-            }
-            2 -> {
-                Text("步骤 2/3：验证安全问题", style = MaterialTheme.typography.titleMedium)
-                Spacer(Modifier.height(16.dp))
-                Text("问题：$securityQuestion", style = MaterialTheme.typography.bodyLarge)
-                Spacer(Modifier.height(16.dp))
+                ) { Text(if (countdown == 0) "发送验证码" else "重新发送(${countdown}s)") }
+                Spacer(Modifier.height(12.dp))
                 TextField(
-                    value = securityAnswer,
-                    onValueChange = { securityAnswer = it },
-                    label = { Text("答案") },
+                    value = codeInput,
+                    onValueChange = { codeInput = it },
+                    label = { Text("6位验证码") },
                     modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(Modifier.height(24.dp))
                 Button(
                     onClick = {
-                        android.util.Log.d("RecoverPassword", "Button clicked! answer='$securityAnswer', question='$securityQuestion', phone='$phone'")
-                        if (securityAnswer.isBlank()) {
-                            msg = "请输入答案"
+                        if (sentCode.isEmpty()) {
+                            msg = "请先发送验证码"
+                            isSuccess = false
+                        } else if (VerificationCodeService.verifyCode(phone, "forgot_password", codeInput)) {
+                            step = 2
+                            msg = ""
+                            isSuccess = false
                         } else {
-                            scope.launch {
-                                // Debug: check what's stored in database
-                                val storedInfo = db.userDao().getUserSecurityInfo(phone)
-                                android.util.Log.d("RecoverPassword", "Stored info: question='${storedInfo?.securityQuestion}', answer='${storedInfo?.securityAnswer}'")
-                                android.util.Log.d("RecoverPassword", "Input: question='$securityQuestion', answer='$securityAnswer'")
-                                val user = db.userDao().verifySecurityAnswer(phone, securityQuestion, securityAnswer)
-                                android.util.Log.d("RecoverPassword", "Verification result: user=${user?.username}")
-                                if (user != null) {
-                                    step = 3
-                                    msg = ""
-                                } else {
-                                    msg = "答案错误"
-                                }
-                            }
+                            msg = "验证码错误或已过期"
+                            isSuccess = false
                         }
                     },
                     modifier = Modifier.fillMaxWidth()
                 ) { Text("验证") }
             }
-            3 -> {
-                Text("步骤 3/3：重置密码", style = MaterialTheme.typography.titleMedium)
+            2 -> {
+                Text("步骤 2/2：重置密码", style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(16.dp))
                 TextField(
                     value = newPassword,

@@ -28,14 +28,8 @@ interface UserDao {
     @Query("SELECT * FROM users")
     suspend fun getAllUsers(): List<User>?
 
-    @Query("SELECT * FROM users WHERE phone = :phone AND securityQuestion = :question AND securityAnswer = :answer LIMIT 1")
-    suspend fun verifySecurityAnswer(phone: String, question: String, answer: String): User?
-
     @Query("UPDATE users SET loginPassword = :newPassword WHERE phone = :phone")
     suspend fun updatePassword(phone: String, newPassword: String)
-
-    @Query("SELECT securityQuestion FROM users WHERE phone = :phone LIMIT 1")
-    suspend fun getSecurityQuestionByPhone(phone: String): String?
 
     @Query("UPDATE users SET securityQuestion = :question, securityAnswer = :answer, email = :email WHERE phone = :phone")
     suspend fun updateSecurityInfo(phone: String, question: String, answer: String, email: String)
@@ -43,8 +37,8 @@ interface UserDao {
     @Query("SELECT * FROM users WHERE id IN (:ids)")
     suspend fun getUsersByIds(ids: List<Int>): List<User>
 
-    @Query("SELECT phone, securityQuestion, securityAnswer FROM users WHERE phone = :phone LIMIT 1")
-    suspend fun getUserSecurityInfo(phone: String): UserSecurityInfo?
+    @Query("SELECT * FROM users WHERE id IN (:ids)")
+    fun getUsersByIdsFlow(ids: List<Int>): kotlinx.coroutines.flow.Flow<List<User>>
 
     @Query("UPDATE users SET isRestricted = :isRestricted WHERE id = :userId")
     suspend fun updateUserRestriction(userId: Int, isRestricted: Boolean)
@@ -54,10 +48,7 @@ interface UserDao {
 
     @Query("UPDATE users SET isPaidUser = :isPaid WHERE id = :userId")
     suspend fun updateUserPaidStatus(userId: Int, isPaid: Boolean)
-}
 
-data class UserSecurityInfo(
-    val phone: String,
-    val securityQuestion: String,
-    val securityAnswer: String
-)
+    @Query("UPDATE users SET avatarUrl = :avatarUrl WHERE id = :userId")
+    suspend fun updateAvatar(userId: Int, avatarUrl: String)
+}

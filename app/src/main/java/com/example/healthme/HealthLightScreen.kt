@@ -29,7 +29,7 @@ fun calculateLightDuration(startTime: String, endTime: String): Float? {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun HealthLightScreen(userId: Int, onBack: () -> Unit = {}) {
+fun HealthLightScreen(@Suppress("UNUSED_PARAMETER") userId: Int, onBack: () -> Unit = {}) {
     val scope = rememberCoroutineScope()
     val db = AppDatabase.instance
     val date = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
@@ -38,7 +38,12 @@ fun HealthLightScreen(userId: Int, onBack: () -> Unit = {}) {
     var tip by remember { mutableStateOf("") }
 
     val calculatedDuration = remember(startTime, endTime) {
-        calculateLightDuration(startTime, endTime)
+        try {
+            calculateLightDuration(startTime, endTime)
+        } catch (e: Exception) {
+            e.printStackTrace()
+            null
+        }
     }
 
     Scaffold(

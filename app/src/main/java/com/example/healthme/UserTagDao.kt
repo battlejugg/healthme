@@ -10,6 +10,9 @@ interface UserTagDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertTag(userTag: UserTag)
 
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertTags(userTags: List<UserTag>)
+
     @Query("DELETE FROM user_tags WHERE userId = :userId")
     suspend fun deleteAllTags(userId: Int)
 
@@ -18,19 +21,9 @@ interface UserTagDao {
 
     @Query("SELECT tag FROM user_tags WHERE userId = :userId")
     suspend fun getTagNames(userId: Int): List<String>
+
+    @Query("SELECT * FROM user_tags WHERE userId IN (:userIds)")
+    suspend fun getUserTagsByUserIds(userIds: List<Int>): List<UserTag>
 }
 
-@Dao
-interface FriendDao {
-    @Insert(onConflict = OnConflictStrategy.IGNORE)
-    suspend fun insertFriend(friend: Friend)
 
-    @Query("SELECT * FROM friends WHERE userId = :userId OR friendId = :userId")
-    suspend fun getFriends(userId: Int): List<Friend>
-
-    @Query("SELECT * FROM friends WHERE (userId = :userId OR friendId = :userId) AND friendId = :friendId")
-    suspend fun getFriendRelation(userId: Int, friendId: Int): Friend?
-
-    @Query("DELETE FROM friends WHERE id = :id")
-    suspend fun deleteFriend(id: Int)
-}

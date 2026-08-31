@@ -18,7 +18,7 @@ import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun LifespanScreen(navController: NavController, userId: Int) {
+fun LifespanScreen(navController: NavController, @Suppress("UNUSED_PARAMETER") userId: Int) {
     val db = AppDatabase.instance
     val scope = rememberCoroutineScope()
 

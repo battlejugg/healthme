@@ -15,4 +15,7 @@ interface UserInfoDao {
 
     @Query("SELECT * FROM user_info WHERE userId=:uid LIMIT 1")
     suspend fun getUserInfo(uid: Int): UserInfo?
+
+    @Query("SELECT * FROM user_info WHERE userId IN (:userIds)")
+    suspend fun getUserInfosByIds(userIds: List<Int>): List<UserInfo>
 }

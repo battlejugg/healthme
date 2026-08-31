@@ -1,0 +1,25 @@
+{
+  "testTime": "2026-07-16T03:41:03.799Z",
+  "totalUsers": 120,
+  "totalDuration": "4.57s",
+  "connections": {
+    "successful": 120,
+    "authenticated": 120,
+    "disconnected": 120,
+    "avgLatency": "18ms",
+    "minLatency": "6ms",
+    "maxLatency": "36ms",
+    "p95Latency": "31ms"
+  },
+  "operations": {
+    "roomsCreated": 30,
+    "gamesStarted": 11,
+    "cardsPlayed": 0,
+    "chatMessages": 7056,
+    "errors": 0
+  },
+  "metrics": {
+    "successRate": "100.0%",
+    "errorRate": "0.0%"
+  }
+}

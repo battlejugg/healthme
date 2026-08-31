@@ -20,15 +20,17 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
+import coil.compose.AsyncImage
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.*
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ProfileScreen(navController: NavController, userId: Int) {
+fun ProfileScreen(navController: NavController, @Suppress("UNUSED_PARAMETER") userId: Int) {
     val db = AppDatabase.instance
     var userInfo by remember { mutableStateOf<UserInfo?>(null) }
+    var user by remember { mutableStateOf<User?>(null) }
     var height by remember { mutableStateOf("") }
     var weight by remember { mutableStateOf("") }
     var bmi by remember { mutableStateOf("BMI：--") }
@@ -43,19 +45,28 @@ fun ProfileScreen(navController: NavController, userId: Int) {
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
-        val info = db.userInfoDao().getUserInfo(userId) ?: UserInfo(userId).also { db.userInfoDao().initInfo(it) }
-        userInfo = info
-        height = info.height.toString()
-        weight = info.weight.toString()
-        val m = info.height / 100
-        bmi = if (m > 0) "BMI：%.2f".format(info.weight / (m * m)) else "BMI：--"
+        try {
+            user = db.userDao().getUserById(userId)
+            val info = db.userInfoDao().getUserInfo(userId) ?: UserInfo(userId).also { db.userInfoDao().initInfo(it) }
+            userInfo = info
+            height = info.height.toString()
+            weight = info.weight.toString()
+            val m = info.height / 100
+            bmi = if (m > 0) "BMI：%.2f".format(info.weight / (m * m)) else "BMI：--"
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
         
         // 加载游戏记录
-        gameRecords = db.gameRecordDao().getRecords(userId, 10)
-        guandanWins = db.gameRecordDao().getWinCount(userId, "guandan")
-        guandanTotal = db.gameRecordDao().getTotalGames(userId, "guandan")
-        game24Wins = db.gameRecordDao().getWinCount(userId, "game24")
-        game24Total = db.gameRecordDao().getTotalGames(userId, "game24")
+        try {
+            gameRecords = db.gameRecordDao().getRecords(userId, 10)
+            guandanWins = db.gameRecordDao().getWinCount(userId, "guandan")
+            guandanTotal = db.gameRecordDao().getTotalGames(userId, "guandan")
+            game24Wins = db.gameRecordDao().getWinCount(userId, "game24")
+            game24Total = db.gameRecordDao().getTotalGames(userId, "game24")
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
         
         // 加载成就状态
         achievementMap = com.example.healthme.GameRecordManager.getUserAchievements(
@@ -90,6 +101,7 @@ fun ProfileScreen(navController: NavController, userId: Int) {
             // 顶部用户信息卡片
             UserHeaderCard(
                 userInfo = userInfo,
+                user = user,
                 bmi = bmi,
                 onEditClick = { showEditDialog = true }
             )
@@ -221,7 +233,7 @@ fun ProfileScreen(navController: NavController, userId: Int) {
 }
 
 @Composable
-fun UserHeaderCard(userInfo: UserInfo?, bmi: String, onEditClick: () -> Unit) {
+fun UserHeaderCard(userInfo: UserInfo?, user: User?, bmi: String, onEditClick: () -> Unit) {
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -235,20 +247,30 @@ fun UserHeaderCard(userInfo: UserInfo?, bmi: String, onEditClick: () -> Unit) {
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             // 头像
-            Box(
-                modifier = Modifier
-                    .size(80.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primary),
-                contentAlignment = Alignment.Center
-            ) {
-                AnimatedIcon(
-                    icon = Icons.Default.Person,
-                    color = Color.White,
-                    animationType = IconAnimationType.Breathing,
-                    size = 48.dp,
-                    enableBackground = false
+            if (!user?.avatarUrl.isNullOrEmpty()) {
+                AsyncImage(
+                    model = user?.avatarUrl,
+                    contentDescription = "用户头像",
+                    modifier = Modifier
+                        .size(80.dp)
+                        .clip(CircleShape)
                 )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(80.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary),
+                    contentAlignment = Alignment.Center
+                ) {
+                    AnimatedIcon(
+                        icon = Icons.Default.Person,
+                        color = Color.White,
+                        animationType = IconAnimationType.Breathing,
+                        size = 48.dp,
+                        enableBackground = false
+                    )
+                }
             }
 
             Spacer(Modifier.height(8.dp))

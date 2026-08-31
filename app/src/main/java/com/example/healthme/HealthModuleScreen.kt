@@ -26,6 +26,7 @@ data class HealthModule(
 fun HealthModuleScreen(navController: NavController, userId: Int) {
     val healthModules = remember {
         listOf(
+            HealthModule("daily_health", "生活方式评分", "每日健康行为量化评分", ""),
             HealthModule("steps", "走路步数", "记录每日步数数据", ""),
             HealthModule("sleep", "睡眠时长", "记录每日睡眠情况", ""),
             HealthModule("diet", "饮食习惯", "记录每日饮食摄入", ""),
@@ -56,6 +57,7 @@ fun HealthModuleScreen(navController: NavController, userId: Int) {
                     module = module,
                     onClick = {
                         when (module.id) {
+                            "daily_health" -> navController.navigate("daily_health/$userId")
                             "steps" -> navController.navigate("health_steps/$userId")
                             "sleep" -> navController.navigate("health_sleep/$userId")
                             "diet" -> navController.navigate("health_diet/$userId")

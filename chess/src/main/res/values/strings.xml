@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- chess_module_title 必须只定义在 base 模块（bundletool 从 base 资源表读取模块标题） -->
+    <string name="chess_downloading">正在下载象棋模块...</string>
+    <string name="chess_download_failed">下载失败</string>
+    <string name="chess_install">安装象棋游戏</string>
+    <string name="chess_play">开始游戏</string>
+</resources>

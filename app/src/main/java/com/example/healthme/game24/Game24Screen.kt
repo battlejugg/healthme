@@ -131,7 +131,7 @@ class Game24ViewModel : ViewModel() {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun Game24Screen(
-    userId: String,
+    @Suppress("UNUSED_PARAMETER") userId: String,
     onBack: () -> Unit,
     viewModel: Game24ViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
 ) {

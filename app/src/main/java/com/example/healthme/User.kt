@@ -13,6 +13,7 @@ data class User(
     val securityQuestion: String = "",
     val securityAnswer: String = "",
     val email: String = "",
+    val avatarUrl: String = "",
     val isRestricted: Boolean = false,
     val isPaidUser: Boolean = false  // 付费用户标识
 )

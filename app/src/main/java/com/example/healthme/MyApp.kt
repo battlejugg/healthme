@@ -3,11 +3,12 @@ package com.example.healthme
 import android.app.Application
 import android.content.Context
 import com.example.healthme.auth.AdminAuthMiddleware
+import com.google.android.play.core.splitcompat.SplitCompatApplication
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
-class MyApp : Application() {
+class MyApp : SplitCompatApplication() {
     companion object {
         lateinit var context: Context
         private var testUsersInitialized = false
@@ -18,6 +19,13 @@ class MyApp : Application() {
         context = applicationContext
         android.util.Log.d("MyApp", "=== App 启动 ===")
         android.util.Log.d("MyApp", "onCreate: 应用初始化完成，开始调度测试数据加载")
+        
+        // 初始化服务器配置
+        ServerConfig.initialize(context)
+        
+        // 启用客户端直连负载均衡（绕过 Nginx）
+        ServerConfig.setLoadBalancing(true)
+        android.util.Log.d("MyApp", "已启用客户端直连负载均衡模式")
         
         // 初始化管理员鉴权中间件
         AdminAuthMiddleware.initialize(context)
