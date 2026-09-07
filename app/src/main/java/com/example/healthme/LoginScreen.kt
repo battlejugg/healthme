@@ -54,7 +54,8 @@ fun LoginScreen(navController: NavController) {
                 } else if (loginPassword.isBlank()) {
                     msg = "请输入密码"
                 } else {
-                    navController.navigate("register/$phone/$loginPassword")
+                    // 路由参数必须编码：密码/手机号含 % ? # / 等字符时否则导航抛异常崩溃
+                    navController.navigate("register/${android.net.Uri.encode(phone)}/${android.net.Uri.encode(loginPassword)}")
                 }
             },
             modifier = Modifier.fillMaxWidth()
@@ -63,15 +64,63 @@ fun LoginScreen(navController: NavController) {
         Button(
             onClick = {
                 scope.launch {
-                    val user = db.userDao().login(phone, loginPassword)
-                    if (user != null) {
-                        if (user.isRestricted) {
-                            msg = "该账号已被限制，无法登录"
-                        } else {
-                            navController.navigate("modules/${user.id}")
+                    msg = ""
+                    // 登录优先走后端校验；后端不可达或无此账号时回退本地库（兼容历史本地账号/离线）
+                    when (val r = ApiClient.login(phone, loginPassword)) {
+                        is ApiResult.Success -> {
+                            val local = db.userDao().login(phone, loginPassword)
+                            if (local != null) {
+                                if (local.isRestricted) {
+                                    msg = "该账号已被限制，无法登录"
+                                } else {
+                                    navController.navigate("modules/${local.id}")
+                                }
+                            } else {
+                                // 后端有账号但本地没有（其他设备注册）：以昵称建本地记录
+                                val data = r.data.getAsJsonObject("user")
+                                val nickname = data?.get("nickname")?.asString ?: phone
+                                val existing = db.userDao().findByPhone(phone)
+                                val userId = if (existing != null) {
+                                    existing.id
+                                } else {
+                                    db.userDao().register(
+                                        User(
+                                            phone = phone,
+                                            username = nickname,
+                                            loginPassword = loginPassword,
+                                            userPassword = ""
+                                        )
+                                    )
+                                    db.userDao().findByPhone(phone)?.id ?: 0
+                                }
+                                navController.navigate("modules/$userId")
+                            }
                         }
-                    } else {
-                        msg = "手机号或密码错误"
+                        is ApiResult.Rejected -> {
+                            // 后端拒绝：尝试本地兜底（历史本地账号未同步到后端的情况）
+                            val user = db.userDao().login(phone, loginPassword)
+                            if (user != null) {
+                                if (user.isRestricted) {
+                                    msg = "该账号已被限制，无法登录"
+                                } else {
+                                    navController.navigate("modules/${user.id}")
+                                }
+                            } else {
+                                msg = r.message
+                            }
+                        }
+                        ApiResult.Unreachable -> {
+                            val user = db.userDao().login(phone, loginPassword)
+                            if (user != null) {
+                                if (user.isRestricted) {
+                                    msg = "该账号已被限制，无法登录"
+                                } else {
+                                    navController.navigate("modules/${user.id}")
+                                }
+                            } else {
+                                msg = "无法连接服务器，且本地无此账号"
+                            }
+                        }
                     }
                 }
             },

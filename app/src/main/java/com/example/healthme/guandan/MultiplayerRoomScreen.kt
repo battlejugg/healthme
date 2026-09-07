@@ -406,7 +406,10 @@ fun MultiplayerRoomWaitScreen(
                     else -> return@on
                 }
                 val updatedRoom = gson.fromJson(jsonStr, MultiplayerRoom::class.java)
-                navController.navigate("guandan_multiplayer_game/$serverUserId/${wsManager.authToken}/${wsManager.currentUsername}/${updatedRoom?.id}")
+                // 昵称/token 可能含 % ? # / 等字符，路由参数必须编码否则导航崩溃
+                navController.navigate(
+                    "guandan_multiplayer_game/${android.net.Uri.encode(serverUserId)}/${android.net.Uri.encode(wsManager.authToken)}/${android.net.Uri.encode(wsManager.currentUsername)}/${updatedRoom?.id}"
+                )
             } catch (e: Exception) {
                 Log.e("RoomWait", "跳转游戏界面失败", e)
             }

@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
 import org.junit.Test
@@ -177,6 +178,8 @@ class NetworkRecoveryFlowTest {
     }
 
     // ── 测试用例 ──────────────────────────────────────────────────
+    // 说明：收集协程使用 StandardTestDispatcher(testScheduler)，与 runTest 共享虚拟时间，
+    // 测试中的 delay() 会确定性推进收集器，不存在真实线程竞态。
 
     @Test
     fun `断网期间添加好友后恢复网络应正确同步`() = runTest {
@@ -185,7 +188,7 @@ class NetworkRecoveryFlowTest {
         val userDao = MockUserDao()
         val viewModel = MockFriendTabViewModel(friendDao, userDao, userId = 1)
 
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
         viewModel.observe(scope)
 
         // 初始状态：添加 1 个好友
@@ -228,7 +231,7 @@ class NetworkRecoveryFlowTest {
         val userDao = MockUserDao()
         val viewModel = MockFriendTabViewModel(friendDao, userDao, userId = 1)
 
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
         viewModel.observe(scope)
 
         // 预置数据
@@ -281,7 +284,7 @@ class NetworkRecoveryFlowTest {
         val userDao = MockUserDao()
         val viewModel = MockFriendTabViewModel(friendDao, userDao, userId = 1)
 
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
         viewModel.observe(scope)
 
         // 预置数据
@@ -334,7 +337,7 @@ class NetworkRecoveryFlowTest {
         val userDao = MockUserDao()
         val viewModel = MockFriendTabViewModel(friendDao, userDao, userId = 1)
 
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
         viewModel.observe(scope)
 
         // 预置数据
@@ -374,7 +377,7 @@ class NetworkRecoveryFlowTest {
         val userDao = MockUserDao()
         val viewModel = MockFriendTabViewModel(friendDao, userDao, userId = 1)
 
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
         viewModel.observe(scope)
 
         // 预置数据
@@ -431,7 +434,7 @@ class NetworkRecoveryFlowTest {
         val userDao = MockUserDao()
         val viewModel = MockFriendTabViewModel(friendDao, userDao, userId = 1)
 
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
         viewModel.observe(scope)
 
         // 预置：好友无头像
@@ -475,7 +478,7 @@ class NetworkRecoveryFlowTest {
         val userDao = MockUserDao()
         val viewModel = MockFriendTabViewModel(friendDao, userDao, userId = 1)
 
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
         viewModel.observe(scope)
 
         delay(300)
