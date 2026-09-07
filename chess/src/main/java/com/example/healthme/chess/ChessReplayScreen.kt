@@ -165,15 +165,15 @@ fun ReplayView(
     currentMoveIndex: Int,
     onMoveIndexChange: (Int) -> Unit
 ) {
-    val engine = remember { ChessEngine().apply { setupBoard() } }
-
-    // 重放到指定步数
-    LaunchedEffect(currentMoveIndex) {
-        engine.setupBoard()
-        for (i in 0 until currentMoveIndex) {
-            if (i < record.moves.size) {
-                val move = record.moves[i]
-                engine.movePiece(move.fromPosition, move.toPosition)
+    // 按当前步数同步构建棋盘（remember 随步数变化重建，保证 UI 与计数器一致）
+    val engine = remember(currentMoveIndex) {
+        ChessEngine().apply {
+            setupBoard()
+            for (i in 0 until currentMoveIndex) {
+                if (i < record.moves.size) {
+                    val move = record.moves[i]
+                    movePiece(move.fromPosition, move.toPosition)
+                }
             }
         }
     }
