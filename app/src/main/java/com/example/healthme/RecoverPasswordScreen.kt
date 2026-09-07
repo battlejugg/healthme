@@ -13,12 +13,13 @@ import kotlinx.coroutines.launch
 fun RecoverPasswordScreen(navController: NavController) {
     var step by remember { mutableStateOf(1) }
     var phone by remember { mutableStateOf("") }
-    var sentCode by remember { mutableStateOf("") }
     var codeInput by remember { mutableStateOf("") }
     var newPassword by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
     var msg by remember { mutableStateOf("") }
     var countdown by remember { mutableStateOf(0) }
+    var codeSent by remember { mutableStateOf(false) }
+    var loading by remember { mutableStateOf(false) }
     var isSuccess by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val db = AppDatabase.instance
@@ -56,20 +57,32 @@ fun RecoverPasswordScreen(navController: NavController) {
                         scope.launch {
                             if (phone.isBlank()) {
                                 msg = "请输入手机号"
+                                isSuccess = false
                                 return@launch
                             }
-                            val user = db.userDao().findByPhone(phone)
-                            if (user == null) {
-                                msg = "该手机号未注册"
-                            } else {
-                                sentCode = VerificationCodeService.sendVerificationCode(phone, "forgot_password")
-                                msg = "验证码已发送（测试验证码: $sentCode）"
-                                isSuccess = true
-                                countdown = 60
+                            loading = true
+                            msg = ""
+                            // 验证码由服务端生成并与手机号一一对应（开发模式下从服务端日志获取）
+                            when (val r = ApiClient.sendCode(phone, "forgot_password")) {
+                                is ApiResult.Success -> {
+                                    codeSent = true
+                                    isSuccess = true
+                                    countdown = 60
+                                    msg = "验证码已发送（开发模式：请到服务端日志查看）"
+                                }
+                                is ApiResult.Rejected -> {
+                                    msg = r.message
+                                    isSuccess = false
+                                }
+                                ApiResult.Unreachable -> {
+                                    msg = "无法连接服务器，找回密码需要联网验证手机号"
+                                    isSuccess = false
+                                }
                             }
+                            loading = false
                         }
                     },
-                    enabled = countdown == 0,
+                    enabled = countdown == 0 && !loading,
                     modifier = Modifier.fillMaxWidth()
                 ) { Text(if (countdown == 0) "发送验证码" else "重新发送(${countdown}s)") }
                 Spacer(Modifier.height(12.dp))
@@ -82,20 +95,21 @@ fun RecoverPasswordScreen(navController: NavController) {
                 Spacer(Modifier.height(24.dp))
                 Button(
                     onClick = {
-                        if (sentCode.isEmpty()) {
+                        if (!codeSent) {
                             msg = "请先发送验证码"
                             isSuccess = false
-                        } else if (VerificationCodeService.verifyCode(phone, "forgot_password", codeInput)) {
-                            step = 2
-                            msg = ""
+                        } else if (codeInput.isBlank()) {
+                            msg = "请输入验证码"
                             isSuccess = false
                         } else {
-                            msg = "验证码错误或已过期"
+                            // 进入重置步骤；验证码在后端提交新密码时一并校验并消费
+                            step = 2
+                            msg = ""
                             isSuccess = false
                         }
                     },
                     modifier = Modifier.fillMaxWidth()
-                ) { Text("验证") }
+                ) { Text("下一步") }
             }
             2 -> {
                 Text("步骤 2/2：重置密码", style = MaterialTheme.typography.titleMedium)
@@ -116,24 +130,45 @@ fun RecoverPasswordScreen(navController: NavController) {
                 Spacer(Modifier.height(24.dp))
                 Button(
                     onClick = {
-                        if (newPassword.isBlank()) {
-                            msg = "请输入新密码"
-                        } else if (newPassword != confirmPassword) {
-                            msg = "两次密码不一致"
-                        } else {
-                            scope.launch {
-                                db.userDao().updatePassword(phone, newPassword)
-                                isSuccess = true
-                                msg = "密码重置成功！"
-                                kotlinx.coroutines.delay(1500)
-                                navController.navigate("login") {
-                                    popUpTo("recover") { inclusive = true }
+                        scope.launch {
+                            if (newPassword.length < 6) {
+                                msg = "新密码至少 6 位"
+                                isSuccess = false
+                                return@launch
+                            } else if (newPassword != confirmPassword) {
+                                msg = "两次密码不一致"
+                                isSuccess = false
+                                return@launch
+                            }
+                            loading = true
+                            msg = ""
+                            // 后端校验验证码（一次性消费）并重置密码，成功后同步本地
+                            when (val r = ApiClient.resetPassword(phone, codeInput, newPassword)) {
+                                is ApiResult.Success -> {
+                                    db.userDao().updatePassword(phone, newPassword)
+                                    isSuccess = true
+                                    msg = "密码重置成功！"
+                                    kotlinx.coroutines.delay(1500)
+                                    navController.navigate("login") {
+                                        popUpTo("recover") { inclusive = true }
+                                    }
+                                }
+                                is ApiResult.Rejected -> {
+                                    msg = r.message
+                                    isSuccess = false
+                                    loading = false
+                                }
+                                ApiResult.Unreachable -> {
+                                    msg = "无法连接服务器，请稍后重试"
+                                    isSuccess = false
+                                    loading = false
                                 }
                             }
                         }
                     },
+                    enabled = !loading,
                     modifier = Modifier.fillMaxWidth()
-                ) { Text("重置密码") }
+                ) { Text(if (loading) "提交中..." else "重置密码") }
             }
         }
 

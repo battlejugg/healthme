@@ -32,12 +32,16 @@ android {
         debug {
             isDebuggable = true
             buildConfigField("Boolean", "DEBUG_MODE", "true")
+            // 开发环境：本机局域网后端（与 Windows 计划任务 HealthMe-Backend 端口一致）
+            buildConfigField("String", "SERVER_URL", "\"http://10.0.2.2:9090\"")
         }
         release {
             isMinifyEnabled = false
             isShrinkResources = false
             signingConfig = signingConfigs.getByName("release")
             buildConfigField("Boolean", "DEBUG_MODE", "false")
+            // TODO 发布前替换为正式域名（需 HTTPS，WebSocket 自动转 wss://）
+            buildConfigField("String", "SERVER_URL", "\"https://your-domain.com\"")
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
@@ -91,6 +95,7 @@ dependencies {
     implementation(libs.mpandroidchart)
     implementation(libs.socketio.client)
     implementation(libs.gson)
+    implementation(libs.okhttp)
     implementation(libs.coil.compose)
     ksp(libs.room.compiler)
 

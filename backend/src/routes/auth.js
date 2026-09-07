@@ -4,10 +4,37 @@ const jwt = require('jsonwebtoken');
 const { body, validationResult } = require('express-validator');
 const { pool } = require('../database/pool');
 const { authenticateToken } = require('../middleware/auth');
+const { sendCode, verifyAndConsume } = require('../services/verificationCodeService');
 
 const router = express.Router();
 
-// 用户注册
+// 发送手机验证码（注册 / 找回密码）
+// 开发模式：验证码只写入服务端日志，不通过响应返回
+router.post('/send-code', [
+  body('phone').matches(/^1[3-9]\d{9}$/).withMessage('请输入有效的手机号'),
+  body('purpose').isIn(['register', 'forgot_password']).withMessage('无效的验证码用途')
+], async (req, res) => {
+  try {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      return res.status(400).json({ success: false, message: errors.array()[0].msg });
+    }
+
+    const { phone, purpose } = req.body;
+    const ip = (req.headers['x-forwarded-for'] || req.ip || '').split(',')[0].trim();
+    const result = await sendCode(phone, purpose, ip);
+
+    return res.status(result.ok ? 200 : 429).json({
+      success: result.ok,
+      message: result.message
+    });
+  } catch (error) {
+    console.error('发送验证码失败:', error);
+    res.status(500).json({ success: false, message: '服务器错误，请稍后重试' });
+  }
+});
+
+// 用户注册（必须携带通过校验的手机验证码）
 router.post('/register', [
   body('phone')
     .matches(/^1[3-9]\d{9}$/)
@@ -18,7 +45,10 @@ router.post('/register', [
   body('nickname')
     .trim()
     .isLength({ min: 1, max: 50 })
-    .withMessage('昵称不能为空')
+    .withMessage('昵称不能为空'),
+  body('code')
+    .matches(/^\d{6}$/)
+    .withMessage('请输入6位手机验证码')
 ], async (req, res) => {
   try {
     const errors = validationResult(req);
@@ -29,7 +59,13 @@ router.post('/register', [
       });
     }
 
-    const { phone, password, nickname, gender, birthDate, securityQuestion, securityAnswer } = req.body;
+    const { phone, password, nickname, gender, birthDate, securityQuestion, securityAnswer, code } = req.body;
+
+    // 服务端权威校验：手机号与验证码一一对应，一次性消费
+    const codeResult = await verifyAndConsume(phone, 'register', code);
+    if (!codeResult.ok) {
+      return res.status(400).json({ success: false, message: codeResult.message });
+    }
 
     // 检查手机号是否已注册
     const [existingUsers] = await pool.query(
@@ -195,6 +231,40 @@ router.post('/login', [
       success: false,
       message: '服务器错误，请稍后重试'
     });
+  }
+});
+
+// 找回密码：凭手机验证码重置登录密码
+router.post('/reset-password', [
+  body('phone').matches(/^1[3-9]\d{9}$/).withMessage('请输入有效的手机号'),
+  body('code').matches(/^\d{6}$/).withMessage('请输入6位手机验证码'),
+  body('newPassword').isLength({ min: 6 }).withMessage('新密码至少6位')
+], async (req, res) => {
+  try {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      return res.status(400).json({ success: false, message: errors.array()[0].msg });
+    }
+
+    const { phone, code, newPassword } = req.body;
+
+    const codeResult = await verifyAndConsume(phone, 'forgot_password', code);
+    if (!codeResult.ok) {
+      return res.status(400).json({ success: false, message: codeResult.message });
+    }
+
+    const [users] = await pool.query('SELECT id FROM users WHERE phone = ?', [phone]);
+    if (users.length === 0) {
+      return res.status(404).json({ success: false, message: '该手机号未注册' });
+    }
+
+    const hashedPassword = await bcrypt.hash(newPassword, 10);
+    await pool.query('UPDATE users SET password = ? WHERE id = ?', [hashedPassword, users[0].id]);
+
+    res.json({ success: true, message: '密码重置成功' });
+  } catch (error) {
+    console.error('重置密码失败:', error);
+    res.status(500).json({ success: false, message: '服务器错误，请稍后重试' });
   }
 });
 

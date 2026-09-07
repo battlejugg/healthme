@@ -20,12 +20,8 @@ class MyApp : SplitCompatApplication() {
         android.util.Log.d("MyApp", "=== App 启动 ===")
         android.util.Log.d("MyApp", "onCreate: 应用初始化完成，开始调度测试数据加载")
         
-        // 初始化服务器配置
+        // 初始化服务器配置（默认地址由构建类型决定：debug=局域网，release=正式域名）
         ServerConfig.initialize(context)
-        
-        // 启用客户端直连负载均衡（绕过 Nginx）
-        ServerConfig.setLoadBalancing(true)
-        android.util.Log.d("MyApp", "已启用客户端直连负载均衡模式")
         
         // 初始化管理员鉴权中间件
         AdminAuthMiddleware.initialize(context)

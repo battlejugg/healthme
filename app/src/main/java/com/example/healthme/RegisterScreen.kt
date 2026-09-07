@@ -13,9 +13,21 @@ import kotlinx.coroutines.launch
 fun RegisterScreen(navController: NavController, phone: String, loginPassword: String) {
     var username by remember { mutableStateOf("") }
     var userPassword by remember { mutableStateOf("") }
+    var codeInput by remember { mutableStateOf("") }
     var msg by remember { mutableStateOf("") }
+    var countdown by remember { mutableStateOf(0) }
+    var codeSent by remember { mutableStateOf(false) }
+    var loading by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val db = AppDatabase.instance
+
+    // 60 秒重发倒计时
+    LaunchedEffect(countdown) {
+        while (countdown > 0) {
+            kotlinx.coroutines.delay(1000)
+            countdown--
+        }
+    }
 
     Column(
         modifier = Modifier.fillMaxSize().padding(24.dp),
@@ -39,6 +51,36 @@ fun RegisterScreen(navController: NavController, phone: String, loginPassword: S
             label = { Text("用户名密码") },
             modifier = Modifier.fillMaxWidth()
         )
+        Spacer(Modifier.height(16.dp))
+
+        // 手机验证码（服务端生成并与手机号一一对应，防止批量注册）
+        OutlinedButton(
+            onClick = {
+                scope.launch {
+                    loading = true
+                    msg = ""
+                    when (val r = ApiClient.sendCode(phone, "register")) {
+                        is ApiResult.Success -> {
+                            codeSent = true
+                            countdown = 60
+                            msg = "验证码已发送（开发模式：请到服务端日志查看）"
+                        }
+                        is ApiResult.Rejected -> msg = r.message
+                        ApiResult.Unreachable -> msg = "无法连接服务器，注册需要联网验证手机号"
+                    }
+                    loading = false
+                }
+            },
+            enabled = countdown == 0 && !loading,
+            modifier = Modifier.fillMaxWidth()
+        ) { Text(if (countdown == 0) "发送手机验证码" else "重新发送(${countdown}s)") }
+        Spacer(Modifier.height(12.dp))
+        TextField(
+            value = codeInput,
+            onValueChange = { codeInput = it },
+            label = { Text("6位验证码") },
+            modifier = Modifier.fillMaxWidth()
+        )
         Spacer(Modifier.height(24.dp))
         Button(
             onClick = {
@@ -47,25 +89,41 @@ fun RegisterScreen(navController: NavController, phone: String, loginPassword: S
                         msg = "请填写完整信息"
                         return@launch
                     }
+                    if (codeInput.isBlank()) {
+                        msg = "请输入手机验证码"
+                        return@launch
+                    }
                     val existing = db.userDao().findByUsername(username)
                     if (existing != null) {
                         msg = "该用户名已被使用"
-                    } else {
-                        db.userDao().register(
-                            User(
-                                phone = phone,
-                                username = username,
-                                loginPassword = loginPassword,
-                                userPassword = userPassword
-                            )
-                        )
-                        msg = "注册成功"
-                        navController.popBackStack()
+                        return@launch
                     }
+                    loading = true
+                    msg = ""
+                    // 注册必须经过后端：服务端校验验证码（一次性消费）后才允许建号
+                    when (val r = ApiClient.register(phone, loginPassword, username, codeInput)) {
+                        is ApiResult.Success -> {
+                            db.userDao().register(
+                                User(
+                                    phone = phone,
+                                    username = username,
+                                    loginPassword = loginPassword,
+                                    userPassword = userPassword
+                                )
+                            )
+                            msg = "注册成功"
+                            kotlinx.coroutines.delay(800)
+                            navController.popBackStack()
+                        }
+                        is ApiResult.Rejected -> msg = r.message
+                        ApiResult.Unreachable -> msg = "无法连接服务器，请稍后重试"
+                    }
+                    loading = false
                 }
             },
+            enabled = !loading && codeSent,
             modifier = Modifier.fillMaxWidth()
-        ) { Text("完成注册") }
+        ) { Text(if (loading) "注册中..." else "完成注册") }
         Spacer(Modifier.height(12.dp))
         OutlinedButton(
             onClick = { navController.popBackStack() },
