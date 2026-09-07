@@ -9,6 +9,6 @@ interface SleepDao {
     @Insert
     suspend fun addSleep(sleep: SleepRecord)
 
-    @Query("SELECT * FROM sleep_record WHERE userId=:uid ORDER BY date DESC")
-    suspend fun getSleepList(uid: Int): List<SleepRecord>
+    @Query("SELECT * FROM sleep_record WHERE userId=:uid ORDER BY date DESC LIMIT :limit")
+    suspend fun getSleepList(uid: Int, limit: Int = 365): List<SleepRecord>
 }

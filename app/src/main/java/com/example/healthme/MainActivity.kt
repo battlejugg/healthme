@@ -117,25 +117,7 @@ class MainActivity : ComponentActivity() {
         } else {
             registerReceiver(testReceiver, IntentFilter("com.example.healthme.CREATE_TEST_DATA"))
         }
-        
-        // 应用启动时自动为所有用户设置默认头像
-        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-            try {
-                val db = AppDatabase.instance
-                val userDao = db.userDao()
-                val allUsers = userDao.getAllUsers()
-                android.util.Log.d("MainActivity", "Found ${allUsers?.size ?: 0} users")
-                allUsers?.forEach { user ->
-                    if (user.avatarUrl.isEmpty()) {
-                        userDao.updateAvatar(user.id, "https://picsum.photos/seed/user${user.id}/200")
-                        android.util.Log.d("MainActivity", "Updated avatar for user ${user.id}: ${user.username}")
-                    }
-                }
-            } catch (e: Exception) {
-                android.util.Log.e("MainActivity", "Error setting avatars", e)
-            }
-        }
-        
+
         setContent {
             HealthmeTheme {
                 val nav = rememberNavController()

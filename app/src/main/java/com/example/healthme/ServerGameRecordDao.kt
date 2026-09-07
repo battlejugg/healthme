@@ -16,8 +16,8 @@ interface ServerGameRecordDao {
     @Query("SELECT * FROM server_game_records WHERE userId = :userId ORDER BY timestamp DESC LIMIT :limit")
     suspend fun getRecords(userId: Int, limit: Int = 50): List<ServerGameRecord>
 
-    @Query("SELECT * FROM server_game_records WHERE userId = :userId AND gameType = :gameType ORDER BY timestamp DESC")
-    suspend fun getRecordsByGameType(userId: Int, gameType: String): List<ServerGameRecord>
+    @Query("SELECT * FROM server_game_records WHERE userId = :userId AND gameType = :gameType ORDER BY timestamp DESC LIMIT :limit")
+    suspend fun getRecordsByGameType(userId: Int, gameType: String, limit: Int = 100): List<ServerGameRecord>
 
     @Query("SELECT COUNT(*) FROM server_game_records WHERE userId = :userId AND result = 'win'")
     suspend fun getWinCount(userId: Int): Int

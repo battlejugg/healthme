@@ -14,7 +14,7 @@ fun StepHistoryScreen(userId: Int) {
     val db = AppDatabase.instance
     var stepList by remember { mutableStateOf(emptyList<StepData>()) }
     LaunchedEffect(Unit) {
-        stepList = runCatching { db.stepDao().getAllByUser(userId).takeLast(7) }.getOrDefault(emptyList())
+        stepList = runCatching { db.stepDao().getRecentByUser(userId, limit = 7).reversed() }.getOrDefault(emptyList())
     }
 
     AndroidView(modifier = Modifier.fillMaxSize(), factory = { ctx ->

@@ -20,8 +20,8 @@ interface DailyHealthDao {
     @Query("SELECT * FROM daily_health_records WHERE userId = :userId ORDER BY date DESC LIMIT 7")
     suspend fun getRecentRecords(userId: Int): List<DailyHealthRecord>
 
-    @Query("SELECT * FROM daily_health_records WHERE userId = :userId AND date BETWEEN :startDate AND :endDate ORDER BY date DESC")
-    suspend fun getRecordsByDateRange(userId: Int, startDate: String, endDate: String): List<DailyHealthRecord>
+    @Query("SELECT * FROM daily_health_records WHERE userId = :userId AND date BETWEEN :startDate AND :endDate ORDER BY date DESC LIMIT :limit")
+    suspend fun getRecordsByDateRange(userId: Int, startDate: String, endDate: String, limit: Int = 366): List<DailyHealthRecord>
 
     @Query("SELECT AVG(totalScore) FROM daily_health_records WHERE userId = :userId AND date BETWEEN :startDate AND :endDate")
     suspend fun getAverageScore(userId: Int, startDate: String, endDate: String): Float?

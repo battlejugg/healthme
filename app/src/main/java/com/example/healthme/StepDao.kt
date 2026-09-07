@@ -16,6 +16,6 @@ interface StepDao {
     @Query("SELECT * FROM step_data WHERE userId = :userId AND date = :date LIMIT 1")
     suspend fun getTodaySteps(userId: Int, date: String): StepData?
 
-    @Query("SELECT * FROM step_data WHERE userId=:uid ORDER BY date ASC")
-    suspend fun getAllByUser(uid: Int): List<StepData>
+    @Query("SELECT * FROM step_data WHERE userId=:uid ORDER BY date DESC LIMIT :limit")
+    suspend fun getRecentByUser(uid: Int, limit: Int = 365): List<StepData>
 }

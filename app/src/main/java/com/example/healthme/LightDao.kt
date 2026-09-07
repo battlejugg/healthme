@@ -9,6 +9,6 @@ interface LightDao {
     @Insert
     suspend fun addLight(record: LightRecord)
 
-    @Query("SELECT * FROM light_record WHERE userId=:uid ORDER BY date DESC")
-    suspend fun getLightList(uid: Int): List<LightRecord>
+    @Query("SELECT * FROM light_record WHERE userId=:uid ORDER BY date DESC LIMIT :limit")
+    suspend fun getLightList(uid: Int, limit: Int = 365): List<LightRecord>
 }

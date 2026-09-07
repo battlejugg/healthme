@@ -9,9 +9,9 @@ interface TasteDao {
     @Insert
     suspend fun addTasteRecord(record: TasteRecord)
 
-    @Query("SELECT * FROM taste_record WHERE userId=:uid ORDER BY date DESC")
-    suspend fun getTasteList(uid: Int): List<TasteRecord>
+    @Query("SELECT * FROM taste_record WHERE userId=:uid ORDER BY date DESC LIMIT :limit")
+    suspend fun getTasteList(uid: Int, limit: Int = 365): List<TasteRecord>
 
-    @Query("SELECT * FROM taste_record WHERE userId=:uid AND tasteType=:type ORDER BY date DESC")
-    suspend fun getTasteByType(uid: Int, type: String): List<TasteRecord>
+    @Query("SELECT * FROM taste_record WHERE userId=:uid AND tasteType=:type ORDER BY date DESC LIMIT :limit")
+    suspend fun getTasteByType(uid: Int, type: String, limit: Int = 365): List<TasteRecord>
 }
