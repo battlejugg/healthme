@@ -135,6 +135,7 @@ class ChessMultiplayerViewModel : ViewModel() {
                     if (engine.movePiece(from, to)) {
                         moveHistory = engine.moveHistory.toList()
                         isMyTurn = true
+                        saveGameRecord(GameResult.ONGOING)
                         checkGameState()
                     }
                 }
@@ -239,6 +240,7 @@ class ChessMultiplayerViewModel : ViewModel() {
                 selectedPosition = null
                 validMoves = emptyList()
                 isMyTurn = false
+                saveGameRecord(GameResult.ONGOING)
                 checkGameState()
             }
         }
@@ -273,13 +275,20 @@ class ChessMultiplayerViewModel : ViewModel() {
         webSocketManager?.sendRequestDraw()
     }
 
+    /**
+     * 保存/更新棋谱记录（按 currentRecordId upsert）
+     * - 每步走子后以 ONGOING 增量落库，中途退出或进程被杀也不丢失步数
+     * - 终局时以最终结果覆盖更新，之后不再写入
+     */
     private fun saveGameRecord(result: GameResult) {
         if (recordSaved) return
-        recordSaved = true
+        if (result == GameResult.ONGOING && engine.moveHistory.isEmpty()) return
+        if (result != GameResult.ONGOING) recordSaved = true
+        val id = currentRecordId ?: UUID.randomUUID().toString().also { currentRecordId = it }
         val duration = System.currentTimeMillis() - gameStartTime
         val moveRecords = convertMovesToRecords(engine.moveHistory)
         val record = ChessGameRecord(
-            id = currentRecordId ?: UUID.randomUUID().toString(),
+            id = id,
             date = gameStartTime,
             playerColor = myColor,
             aiDifficulty = -1,
@@ -288,7 +297,11 @@ class ChessMultiplayerViewModel : ViewModel() {
             totalMoves = moveRecords.size,
             duration = duration
         )
-        recordManager.saveRecord(record)
+        if (recordManager.getRecords().any { it.id == id }) {
+            recordManager.updateRecord(record)
+        } else {
+            recordManager.saveRecord(record)
+        }
     }
 
     private fun convertMovesToRecords(moves: List<ChessMove>): List<ChessMoveRecord> {
@@ -344,9 +357,6 @@ data class ChessWsEventPayload(
 class ChessWebSocketManager {
     companion object {
         private const val TAG = "ChessWebSocket"
-        // 服务器地址 - 与 GuandanWebSocketManager 保持一致（WebSocket 房间状态在单实例内存中，不做负载均衡）
-        private const val SERVER_URL = "http://10.0.2.2:9090" // 开发环境：局域网 IP
-        // private const val SERVER_URL = "http://10.0.2.2:9090" // 模拟器访问宿主机本地服务器
     }
 
     private var webSocket: WebSocket? = null
@@ -363,7 +373,8 @@ class ChessWebSocketManager {
 
     fun connect(roomId: String, playerId: String, onEvent: (ChessWsEventPayload) -> Unit) {
         // http(s) 服务器地址转换为 ws(s)，路径: /ws/chess/{roomId}?playerId={playerId}
-        val wsBase = SERVER_URL
+        // 地址由 ServerConfig 统一提供（debug=局域网，release=正式域名），房间状态在单实例内存中，必须固定同一实例
+        val wsBase = com.example.healthme.ServerConfig.getPrimaryServerUrl()
             .replaceFirst("https://", "wss://")
             .replaceFirst("http://", "ws://")
             .trimEnd('/')
