@@ -1,6 +1,8 @@
 package com.example.healthme
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -21,6 +23,10 @@ fun RegisterScreen(navController: NavController, phone: String, loginPassword: S
     val scope = rememberCoroutineScope()
     val db = AppDatabase.instance
 
+    // 图形人机验证码（Phase 2）：发码前必须通过
+    val captcha = remember { CaptchaState() }
+    LaunchedEffect(Unit) { captcha.refresh() }
+
     // 60 秒重发倒计时
     LaunchedEffect(countdown) {
         while (countdown > 0) {
@@ -30,7 +36,10 @@ fun RegisterScreen(navController: NavController, phone: String, loginPassword: S
     }
 
     Column(
-        modifier = Modifier.fillMaxSize().padding(24.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(24.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -53,25 +62,33 @@ fun RegisterScreen(navController: NavController, phone: String, loginPassword: S
         )
         Spacer(Modifier.height(16.dp))
 
+        // 图形人机验证码（防脚本直连发码接口）
+        CaptchaField(state = captcha, onValueChange = { captcha.input = it })
+        Spacer(Modifier.height(16.dp))
+
         // 手机验证码（服务端生成并与手机号一一对应，防止批量注册）
         OutlinedButton(
             onClick = {
                 scope.launch {
                     loading = true
                     msg = ""
-                    when (val r = ApiClient.sendCode(phone, "register")) {
+                    when (val r = ApiClient.sendCode(phone, "register", captcha.captchaId, captcha.input)) {
                         is ApiResult.Success -> {
                             codeSent = true
                             countdown = 60
                             msg = "验证码已发送（开发模式：请到服务端日志查看）"
                         }
-                        is ApiResult.Rejected -> msg = r.message
+                        is ApiResult.Rejected -> {
+                            msg = r.message
+                            // 图形码一次性消费，失败后必须换一张
+                            captcha.refresh()
+                        }
                         ApiResult.Unreachable -> msg = "无法连接服务器，注册需要联网验证手机号"
                     }
                     loading = false
                 }
             },
-            enabled = countdown == 0 && !loading,
+            enabled = countdown == 0 && !loading && !captcha.loading && captcha.captchaId.isNotEmpty(),
             modifier = Modifier.fillMaxWidth()
         ) { Text(if (countdown == 0) "发送手机验证码" else "重新发送(${countdown}s)") }
         Spacer(Modifier.height(12.dp))

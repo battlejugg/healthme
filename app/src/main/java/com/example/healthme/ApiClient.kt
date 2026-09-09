@@ -39,37 +39,87 @@ object ApiClient {
     private fun authUrl(path: String): String =
         ServerConfig.getPrimaryServerUrl().trimEnd('/') + "/api/v1/auth/" + path
 
+    /**
+     * Phase 2 安全头（所有认证请求统一注入）：
+     * - X-Device-Id：设备指纹，后端设备维度风控/拉黑
+     * - X-Client-Caps：能力声明，后端据此决定是否强制图形验证码（灰度兼容旧版）
+     * - X-App-Version：灰度可观测性
+     */
+    private fun Request.Builder.withSecurityHeaders(): Request.Builder =
+        header("X-Device-Id", runCatching { DeviceIdProvider.get() }.getOrDefault(""))
+            .header("X-Client-Caps", "captcha,device")
+            .header("X-App-Version", BuildConfig.VERSION_NAME)
+
+    /** 统一解析响应：success 且 HTTP 成功 → Success；业务拒绝 → Rejected；异常 → Unreachable */
+    private fun okhttp3.Response.toApiResult(): ApiResult<JsonObject> {
+        val text = body?.string() ?: ""
+        val json = try {
+            gson.fromJson(text, JsonObject::class.java)
+        } catch (e: Exception) {
+            null
+        }
+        val success = json?.get("success")?.let { !it.isJsonNull && it.asBoolean } ?: false
+        val message = json?.get("message")?.let { if (it.isJsonNull) null else it.asString } ?: "服务器错误，请稍后重试"
+        return if (isSuccessful && success) {
+            ApiResult.Success(json ?: JsonObject())
+        } else {
+            ApiResult.Rejected(message)
+        }
+    }
+
     private suspend fun post(path: String, body: Map<String, String>): ApiResult<JsonObject> =
         withContext(Dispatchers.IO) {
             try {
                 val request = Request.Builder()
                     .url(authUrl(path))
+                    .withSecurityHeaders()
                     .post(gson.toJson(body).toRequestBody(jsonMediaType))
                     .build()
-                client.newCall(request).execute().use { response ->
-                    val text = response.body?.string() ?: ""
-                    val json = try {
-                        gson.fromJson(text, JsonObject::class.java)
-                    } catch (e: Exception) {
-                        null
-                    }
-                    val success = json?.get("success")?.let { !it.isJsonNull && it.asBoolean } ?: false
-                    val message = json?.get("message")?.let { if (it.isJsonNull) null else it.asString } ?: "服务器错误，请稍后重试"
-                    if (response.isSuccessful && success) {
-                        ApiResult.Success(json ?: JsonObject())
-                    } else {
-                        ApiResult.Rejected(message)
-                    }
-                }
+                client.newCall(request).execute().use { it.toApiResult() }
             } catch (e: Exception) {
                 android.util.Log.w("ApiClient", "请求不可达: $path", e)
                 ApiResult.Unreachable
             }
         }
 
-    /** 发送手机验证码（服务端生成，开发模式只写入服务端日志） */
-    suspend fun sendCode(phone: String, purpose: String): ApiResult<JsonObject> =
-        post("send-code", mapOf("phone" to phone, "purpose" to purpose))
+    private suspend fun get(path: String): ApiResult<JsonObject> =
+        withContext(Dispatchers.IO) {
+            try {
+                val request = Request.Builder()
+                    .url(authUrl(path))
+                    .withSecurityHeaders()
+                    .get()
+                    .build()
+                client.newCall(request).execute().use { it.toApiResult() }
+            } catch (e: Exception) {
+                android.util.Log.w("ApiClient", "请求不可达: $path", e)
+                ApiResult.Unreachable
+            }
+        }
+
+    /**
+     * 获取图形人机验证码（Phase 2）
+     * @return data.captchaId 与 data.pngBase64（data:image/png;base64,...）
+     */
+    suspend fun fetchCaptcha(): ApiResult<JsonObject> = get("captcha")
+
+    /**
+     * 发送手机验证码（服务端生成，开发模式只写入服务端日志）
+     * captchaId/captchaCode 仅在非空时携带（后端 off/caps 降级模式下请求体保持干净）
+     */
+    suspend fun sendCode(
+        phone: String,
+        purpose: String,
+        captchaId: String = "",
+        captchaCode: String = ""
+    ): ApiResult<JsonObject> {
+        val body = mutableMapOf("phone" to phone, "purpose" to purpose)
+        if (captchaId.isNotEmpty() && captchaCode.isNotEmpty()) {
+            body["captchaId"] = captchaId
+            body["captchaCode"] = captchaCode
+        }
+        return post("send-code", body)
+    }
 
     /** 注册（服务端强制校验手机验证码） */
     suspend fun register(phone: String, password: String, nickname: String, code: String): ApiResult<JsonObject> =
