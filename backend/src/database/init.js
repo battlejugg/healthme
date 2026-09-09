@@ -1,6 +1,6 @@
 const fs = require('fs');
 const path = require('path');
-const { initDatabase: initPool, getDb, saveDatabase } = require('./pool');
+const { initDatabase: initPool } = require('./pool');
 require('dotenv').config();
 
 async function initDatabase() {
@@ -29,8 +29,7 @@ async function initDatabase() {
   // 插入默认模块
   await seedDefaultModules(db);
 
-  // 保存数据库
-  saveDatabase();
+  // better-sqlite3 + WAL：写入即时落盘，无需手动保存
 
   console.log('\n✅ 数据库初始化完成！\n');
 }
@@ -55,13 +54,10 @@ async function seedDefaultTags(db) {
   }
 
   // 获取分类ID
-  const categoryStmt = db.prepare('SELECT id, categoryName FROM tag_categories');
   const categoryMap = {};
-  while (categoryStmt.step()) {
-    const row = categoryStmt.getAsObject();
+  for (const row of db.prepare('SELECT id, categoryName FROM tag_categories').all()) {
     categoryMap[row.categoryName] = row.id;
   }
-  categoryStmt.free();
 
   // 插入标签
   const tags = {
@@ -75,10 +71,9 @@ async function seedDefaultTags(db) {
   for (const [category, tagList] of Object.entries(tags)) {
     const categoryId = categoryMap[category];
     for (const tagName of tagList) {
-      db.run(
-        'INSERT OR IGNORE INTO tag_library (tagName, categoryId, isCustom) VALUES (?, ?, 0)',
-        [tagName, categoryId]
-      );
+      db.prepare(
+        'INSERT OR IGNORE INTO tag_library (tagName, categoryId, isCustom) VALUES (?, ?, 0)'
+      ).run(tagName, categoryId);
     }
   }
 
