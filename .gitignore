@@ -81,6 +81,7 @@ ui*.xml
 !README.md
 # backend 文档纳入管理
 !backend/DEPLOY.md
+!backend/SECURITY.md
 
 # 签名密钥（绝不提交）
 *.jks

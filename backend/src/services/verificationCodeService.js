@@ -15,6 +15,7 @@
 const crypto = require('crypto');
 const { pool } = require('../database/pool');
 const { sendSms } = require('../sms');
+const { checkSendCodeGate, logRegistration } = require('./securityService');
 
 const CODE_TTL_MS = 5 * 60 * 1000;        // 有效期 5 分钟
 const RESEND_INTERVAL_MS = 60 * 1000;     // 重发间隔 60 秒
@@ -44,6 +45,18 @@ async function ensureTable() {
   await pool.query(
     'CREATE INDEX IF NOT EXISTS idx_vc_phone_purpose ON verification_codes(phone, purpose)'
   );
+
+  // Phase 2：补 deviceId 列（先查列是否存在再 ALTER，避免重复执行报错日志）
+  // 注意：必须用 SELECT * FROM pragma_table_info(...) 形式，
+  // 因为 pool.query 按 SQL 前缀分派，PRAGMA 会走 db.run 分支不返回行
+  const [cols] = await pool.query(
+    "SELECT name FROM pragma_table_info('verification_codes')"
+  );
+  if (!cols.some((c) => c.name === 'deviceId')) {
+    await pool.query(
+      "ALTER TABLE verification_codes ADD COLUMN deviceId VARCHAR(64) DEFAULT ''"
+    );
+  }
   tableReady = true;
 }
 
@@ -57,9 +70,10 @@ function isValidPhone(phone) {
 
 /**
  * 发送验证码（含全部限流规则）
+ * @param {string} deviceId Phase 2 设备指纹（旧版 App 不带则为空串）
  * @returns {{ok: boolean, message: string}}
  */
-async function sendCode(phone, purpose, ip = '') {
+async function sendCode(phone, purpose, ip = '', deviceId = '') {
   await ensureTable();
 
   if (!isValidPhone(phone)) {
@@ -76,6 +90,13 @@ async function sendCode(phone, purpose, ip = '') {
     'DELETE FROM verification_codes WHERE expiresAt < ?',
     [now - CODE_TTL_MS] // 多保留一个周期便于排查
   );
+
+  // 风控闸门：拉黑 IP / 拉黑设备 / 物联网号段直接拒绝（并记审计日志）
+  const gate = await checkSendCodeGate({ phone, ip, deviceId });
+  if (!gate.ok) {
+    await logRegistration({ phone, ip, ua: '', flags: 'send_code_gate', outcome: 'rejected_code', deviceId });
+    return gate;
+  }
 
   // 手机号/用途前置校验：注册要求未注册，找回密码要求已注册
   const [existing] = await pool.query('SELECT id FROM users WHERE phone = ?', [phone]);
@@ -127,8 +148,8 @@ async function sendCode(phone, purpose, ip = '') {
 
   const code = generateCode();
   const insertResult = await pool.query(
-    'INSERT INTO verification_codes (phone, purpose, code, attempts, consumed, ip, expiresAt, createdAt) VALUES (?, ?, ?, 0, 0, ?, ?, ?)',
-    [phone, purpose, code, ip, now + CODE_TTL_MS, now]
+    'INSERT INTO verification_codes (phone, purpose, code, attempts, consumed, ip, deviceId, expiresAt, createdAt) VALUES (?, ?, ?, 0, 0, ?, ?, ?, ?)',
+    [phone, purpose, code, ip, String(deviceId || '').slice(0, 64), now + CODE_TTL_MS, now]
   );
 
   // 通过短信网关投递（provider 由 SMS_PROVIDER 配置决定）
@@ -147,45 +168,47 @@ async function sendCode(phone, purpose, ip = '') {
 
 /**
  * 校验并消费验证码（一次性）
- * @returns {{ok: boolean, message: string}}
+ * @returns {Promise<{ok: boolean, message: string, meta: {sentAt:number, ip:string, deviceId:string}|null}>}
+ *   meta 携带发码时刻、发码 IP 与设备指纹，供注册风控做时序与设备维度检测
  */
 async function verifyAndConsume(phone, purpose, code) {
   await ensureTable();
 
   if (!isValidPhone(phone) || !PURPOSES.includes(purpose) || !/^\d{6}$/.test(String(code || ''))) {
-    return { ok: false, message: '验证码格式不正确' };
+    return { ok: false, message: '验证码格式不正确', meta: null };
   }
 
   const now = Date.now();
   const [rows] = await pool.query(
-    'SELECT id, code, attempts, expiresAt FROM verification_codes WHERE phone = ? AND purpose = ? AND consumed = 0 ORDER BY id DESC LIMIT 1',
+    'SELECT id, code, attempts, expiresAt, createdAt, ip, deviceId FROM verification_codes WHERE phone = ? AND purpose = ? AND consumed = 0 ORDER BY id DESC LIMIT 1',
     [phone, purpose]
   );
 
   if (rows.length === 0) {
-    return { ok: false, message: '请先获取验证码' };
+    return { ok: false, message: '请先获取验证码', meta: null };
   }
 
   const record = rows[0];
+  const meta = { sentAt: Number(record.createdAt), ip: record.ip || '', deviceId: record.deviceId || '' };
 
   if (now > Number(record.expiresAt)) {
     await pool.query('UPDATE verification_codes SET consumed = 1 WHERE id = ?', [record.id]);
-    return { ok: false, message: '验证码已过期，请重新获取' };
+    return { ok: false, message: '验证码已过期，请重新获取', meta };
   }
 
   if (Number(record.attempts) >= MAX_VERIFY_ATTEMPTS) {
     await pool.query('UPDATE verification_codes SET consumed = 1 WHERE id = ?', [record.id]);
-    return { ok: false, message: '验证码错误次数过多，请重新获取' };
+    return { ok: false, message: '验证码错误次数过多，请重新获取', meta };
   }
 
   if (record.code !== String(code)) {
     await pool.query('UPDATE verification_codes SET attempts = attempts + 1 WHERE id = ?', [record.id]);
     const remain = MAX_VERIFY_ATTEMPTS - Number(record.attempts) - 1;
-    return { ok: false, message: `验证码错误，还可尝试 ${remain} 次` };
+    return { ok: false, message: `验证码错误，还可尝试 ${remain} 次`, meta };
   }
 
   await pool.query('UPDATE verification_codes SET consumed = 1 WHERE id = ?', [record.id]);
-  return { ok: true, message: '验证成功' };
+  return { ok: true, message: '验证成功', meta };
 }
 
 module.exports = { sendCode, verifyAndConsume };

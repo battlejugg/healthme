@@ -5,11 +5,64 @@ const { body, validationResult } = require('express-validator');
 const { pool } = require('../database/pool');
 const { authenticateToken } = require('../middleware/auth');
 const { sendCode, verifyAndConsume } = require('../services/verificationCodeService');
+const {
+  assessRegistration,
+  logRegistration,
+  addBan,
+  addDeviceBan,
+  checkLoginLock,
+  recordLoginFailure,
+  clearLoginFailure,
+} = require('../services/securityService');
+const {
+  createCaptcha,
+  verifyAndConsumeCaptcha,
+  captchaRequiredFor,
+} = require('../services/captchaService');
+const cfg = require('../config/riskConfig');
 
 const router = express.Router();
 
+// 统一取客户端 IP（兼容反向代理）
+function clientIp(req) {
+  return (req.headers['x-forwarded-for'] || req.ip || '').split(',')[0].trim();
+}
+
+// Phase 2：客户端能力声明（决定是否强制图形码）
+function clientCaps(req) {
+  return String(req.headers['x-client-caps'] || '');
+}
+
+// Phase 2：设备指纹（格式校验，拒绝伪造垃圾值；旧版 App 不带则为空）
+function deviceIdOf(req) {
+  const v = String(req.headers['x-device-id'] || '').trim();
+  return /^[0-9a-f]{16,64}$/i.test(v) ? v.toLowerCase() : '';
+}
+
+// 获取图形人机验证码（Phase 2）
+// 答案只存服务端，响应仅返回 captchaId 与 base64 PNG
+router.get('/captcha', async (req, res) => {
+  try {
+    const result = await createCaptcha({
+      ip: clientIp(req),
+      deviceId: deviceIdOf(req),
+    });
+    if (!result.ok) {
+      return res.status(429).json({ success: false, message: result.message });
+    }
+    return res.json({
+      success: true,
+      data: { captchaId: result.captchaId, pngBase64: result.pngBase64 },
+    });
+  } catch (error) {
+    console.error('生成图形验证码失败:', error);
+    res.status(500).json({ success: false, message: '服务器错误，请稍后重试' });
+  }
+});
+
 // 发送手机验证码（注册 / 找回密码）
 // 开发模式：验证码只写入服务端日志，不通过响应返回
+// Phase 2：声明 captcha 能力的客户端必须先通过图形人机验证码（CAPTCHA_ENFORCE 三态）
 router.post('/send-code', [
   body('phone').matches(/^1[3-9]\d{9}$/).withMessage('请输入有效的手机号'),
   body('purpose').isIn(['register', 'forgot_password']).withMessage('无效的验证码用途')
@@ -21,8 +74,22 @@ router.post('/send-code', [
     }
 
     const { phone, purpose } = req.body;
-    const ip = (req.headers['x-forwarded-for'] || req.ip || '').split(',')[0].trim();
-    const result = await sendCode(phone, purpose, ip);
+    const ip = clientIp(req);
+    const deviceId = deviceIdOf(req);
+
+    if (captchaRequiredFor(clientCaps(req))) {
+      const cap = await verifyAndConsumeCaptcha({
+        captchaId: req.body.captchaId,
+        code: req.body.captchaCode,
+        ip,
+        deviceId,
+      });
+      if (!cap.ok) {
+        return res.status(400).json({ success: false, message: cap.message });
+      }
+    }
+
+    const result = await sendCode(phone, purpose, ip, deviceId);
 
     return res.status(result.ok ? 200 : 429).json({
       success: result.ok,
@@ -67,6 +134,41 @@ router.post('/register', [
       return res.status(400).json({ success: false, message: codeResult.message });
     }
 
+    // ── 注册风控：设备拉黑 / 号段情报 / 行为时序 / 蜜罐 / 客户端特征 / 速度 ──
+    const ip = clientIp(req);
+    const ua = String(req.headers['user-agent'] || '').slice(0, 200);
+    const deviceId = deviceIdOf(req);
+    const risk = await assessRegistration({
+      phone,
+      ip,
+      ua,
+      body: req.body,
+      sentAt: codeResult.meta ? codeResult.meta.sentAt : null,
+      deviceId,
+    });
+    await logRegistration({
+      phone,
+      ip,
+      ua,
+      flags: risk.reasons.join(','),
+      outcome: risk.level === 'blocked' ? 'blocked' : (risk.level === 'restricted' ? 'restricted' : 'ok'),
+      deviceId,
+    });
+
+    if (risk.level === 'blocked') {
+      await addBan(ip, risk.reasons.join(','), cfg.IP_BAN_TTL_MS);
+      // Phase 2：设备维度命中时永久拉黑（换 IP 也无效）；
+      // banned_ip 单独命中不拉设备，避免 NAT 出口误伤同网络用户
+      if (deviceId && risk.reasons.some((r) => r !== 'banned_ip' && r !== 'bad_ua')) {
+        await addDeviceBan(deviceId, risk.reasons.join(','), cfg.DEVICE_BAN_TTL_MS);
+      }
+      return res.status(403).json({
+        success: false,
+        message: '检测到异常注册行为，请稍后重试或联系客服'
+      });
+    }
+    const isRestricted = risk.level === 'restricted' ? 1 : 0;
+
     // 检查手机号是否已注册
     const [existingUsers] = await pool.query(
       'SELECT id FROM users WHERE phone = ?',
@@ -83,11 +185,11 @@ router.post('/register', [
     // 密码加密
     const hashedPassword = await bcrypt.hash(password, 10);
 
-    // 插入用户
+    // 插入用户（虚拟运营商号段建号即置受限标记）
     const [result] = await pool.query(
-      `INSERT INTO users (phone, password, nickname, gender, birthDate, securityQuestion, securityAnswer) 
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [phone, hashedPassword, nickname, gender || 0, birthDate || null, securityQuestion || '', securityAnswer || '']
+      `INSERT INTO users (phone, password, nickname, gender, birthDate, securityQuestion, securityAnswer, isRestricted) 
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [phone, hashedPassword, nickname, gender || 0, birthDate || null, securityQuestion || '', securityAnswer || '', isRestricted]
     );
 
     const userId = result.insertId;
@@ -113,7 +215,9 @@ router.post('/register', [
 
     res.status(201).json({
       success: true,
-      message: '注册成功',
+      message: isRestricted
+        ? '注册成功，该号码为虚拟运营商号段，部分功能需实名申诉后开放'
+        : '注册成功',
       data: {
         token,
         user: {
@@ -157,6 +261,16 @@ router.post('/login', [
 
     const { phone, password } = req.body;
 
+    // 登录防爆破：单账号 / 单 IP 失败次数锁定
+    const ip = clientIp(req);
+    const lock = await checkLoginLock(phone, ip);
+    if (lock.locked) {
+      return res.status(429).json({
+        success: false,
+        message: `尝试过于频繁，请 ${Math.ceil(lock.waitMs / 60000)} 分钟后重试`
+      });
+    }
+
     // 查找用户
     const [users] = await pool.query(
       'SELECT id, phone, password, nickname, gender, birthDate, avatarUrl, bio, isAdmin, isRestricted FROM users WHERE phone = ?',
@@ -164,6 +278,7 @@ router.post('/login', [
     );
 
     if (users.length === 0) {
+      await recordLoginFailure(phone, ip);
       return res.status(401).json({
         success: false,
         message: '手机号或密码错误'
@@ -175,6 +290,7 @@ router.post('/login', [
     // 验证密码
     const isPasswordValid = await bcrypt.compare(password, user.password);
     if (!isPasswordValid) {
+      await recordLoginFailure(phone, ip);
       return res.status(401).json({
         success: false,
         message: '手机号或密码错误'
@@ -206,6 +322,9 @@ router.post('/login', [
       "UPDATE users SET lastLoginAt = datetime('now') WHERE id = ?",
       [user.id]
     );
+
+    // 登录成功，清除该账号失败计数
+    await clearLoginFailure(phone);
 
     res.json({
       success: true,

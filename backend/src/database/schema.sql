@@ -303,3 +303,61 @@ CREATE INDEX IF NOT EXISTS idx_chat_messages_fromUserId ON chat_messages(fromUse
 CREATE INDEX IF NOT EXISTS idx_chat_messages_toUserId ON chat_messages(toUserId);
 CREATE INDEX IF NOT EXISTS idx_chat_messages_timestamp ON chat_messages(timestamp);
 CREATE INDEX IF NOT EXISTS idx_chat_messages_isRead ON chat_messages(isRead);
+
+-- 20. IP 拉黑表（注册风控，运行时由 securityService.ensureTable 创建）
+CREATE TABLE IF NOT EXISTS security_bans (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ip VARCHAR(50) NOT NULL UNIQUE,
+    reason VARCHAR(200) DEFAULT '',
+    hits INTEGER NOT NULL DEFAULT 1,
+    expiresAt INTEGER NOT NULL,
+    createdAt INTEGER NOT NULL
+);
+
+-- 21. 注册审计日志表（成功/受限/被拒均记录）
+CREATE TABLE IF NOT EXISTS registration_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    phone VARCHAR(20) NOT NULL,
+    ip VARCHAR(50) DEFAULT '',
+    ua VARCHAR(200) DEFAULT '',
+    flags VARCHAR(200) DEFAULT '',
+    outcome VARCHAR(20) NOT NULL,
+    createdAt INTEGER NOT NULL,
+    deviceId VARCHAR(64) DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_reglog_ip ON registration_log(ip, createdAt);
+CREATE INDEX IF NOT EXISTS idx_reglog_created ON registration_log(createdAt);
+CREATE INDEX IF NOT EXISTS idx_reglog_device_created ON registration_log(deviceId, createdAt);
+
+-- 22. 设备拉黑表（Phase 2；expiresAt = NULL 表示永久）
+CREATE TABLE IF NOT EXISTS device_bans (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    deviceId VARCHAR(64) NOT NULL UNIQUE,
+    reason VARCHAR(200) DEFAULT '',
+    hits INTEGER NOT NULL DEFAULT 1,
+    expiresAt INTEGER,
+    createdAt INTEGER NOT NULL
+);
+
+-- 22b. 登录失败计数表（防爆破；每次失败 INSERT 一行 = 滑动窗口，
+--      跨 cluster worker 共享，重启不清零。key: 'acc:<phone>' | 'ip:<ip>'）
+CREATE TABLE IF NOT EXISTS login_fails (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    key VARCHAR(120) NOT NULL,
+    createdAt INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_login_fails_key_time ON login_fails(key, createdAt);
+
+-- 23. 图形人机验证码表（Phase 2；答案只存服务端，一次性消费）
+CREATE TABLE IF NOT EXISTS captchas (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    captchaId VARCHAR(36) NOT NULL UNIQUE,
+    code VARCHAR(8) NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    consumed INTEGER NOT NULL DEFAULT 0,
+    ip VARCHAR(50) DEFAULT '',
+    deviceId VARCHAR(64) DEFAULT '',
+    expiresAt INTEGER NOT NULL,
+    createdAt INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_captcha_ip ON captchas(ip, createdAt);
