@@ -19,9 +19,31 @@ if (cluster.isPrimary) {
   console.log(`🧩 HTTP cluster master pid=${process.pid} workers=${numWorkers}`);
   for (let i = 0; i < numWorkers; i++) cluster.fork();
 
+  // 重启退避：防"fork 即崩"风暴（如端口冲突/DB 异常时 worker 秒退，
+  // 无脑 1s 重启会 CPU 空转 + 日志爆量）。worker 存活超 60s 视为健康，重置退避。
+  const birth = new Map(); // pid -> fork 时间
+  let fastExits = 0; // 连续"秒退"次数（新 worker pid 每次不同，退避须全局计数而非按 pid）
+
+  cluster.on('online', (worker) => {
+    birth.set(worker.process.pid, Date.now());
+  });
+
   cluster.on('exit', (worker, code, signal) => {
-    console.error(`worker ${worker.process.pid} 退出 (code=${code} signal=${signal})，1s 后重启`);
-    setTimeout(() => cluster.fork(), 1000);
+    const pid = worker.process.pid;
+    const lifetime = Date.now() - (birth.get(pid) || 0);
+    birth.delete(pid);
+
+    let delay;
+    if (lifetime < 60 * 1000) {
+      fastExits += 1;
+      delay = Math.min(1000 * 2 ** fastExits, 30 * 1000); // 2s→4s→8s…封顶 30s
+      console.error(`worker ${pid} 存活 ${lifetime}ms 即退出 (code=${code} signal=${signal})，第 ${fastExits} 次快速失败，${delay / 1000}s 后重启`);
+    } else {
+      fastExits = 0;
+      delay = 1000;
+      console.error(`worker ${pid} 退出 (code=${code} signal=${signal})，1s 后重启`);
+    }
+    setTimeout(() => cluster.fork(), delay);
   });
 } else {
   require('./app');
