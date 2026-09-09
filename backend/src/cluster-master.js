@@ -13,9 +13,16 @@ const os = require('os');
 const cluster = require('cluster');
 require('dotenv').config();
 
+// Windows 关键：cluster.fork(env) 的参数是环境变量而非 fork 选项，windowsHide
+// 实际取自 cluster.settings.windowsHide（Node 源码 internal/cluster/primary.js
+// 的 createWorkerProcess）。默认 undefined → worker 被 Windows 分配新控制台，
+// PM2 master 无控制台时每个 worker 弹一个 "node ...cluster-master.js" 黑框。
+// 注意：worker 侧的 cluster 是 child 模块（无 settings），只能在 primary 分支设置。
+
 const numWorkers = Number(process.env.HTTP_WORKERS) || Math.min(os.cpus().length, 4);
 
 if (cluster.isPrimary) {
+  cluster.settings.windowsHide = true; // 必须在首次 fork 前
   console.log(`🧩 HTTP cluster master pid=${process.pid} workers=${numWorkers}`);
   for (let i = 0; i < numWorkers; i++) cluster.fork();
 
