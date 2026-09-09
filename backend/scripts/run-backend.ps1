@@ -1,18 +1,10 @@
-# HealthMe 后端守护脚本：node 进程退出后 5 秒自动重启
-# 由计划任务 "HealthMe-Backend" 在用户登录时以隐藏窗口方式启动
+# HealthMe 后端启动脚本（由计划任务 "HealthMe-Backend" 在用户登录时执行）
+# 进程守护已交给 PM2（ecosystem.config.js 定义 healthme-http / healthme-ws 两个应用），
+# 本脚本只负责幂等拉起/热重载，并保存进程列表供重启后 resurrect。
 $ErrorActionPreference = "Continue"
 $backendDir = "E:\Health Me\healthme_native\backend"
-$node = "C:\Program Files\nodejs\node.exe"
-$logDir = Join-Path $backendDir "logs"
-if (-not (Test-Path $logDir)) { New-Item -ItemType Directory -Path $logDir | Out-Null }
+$pm2 = "C:\Users\Administrator\AppData\Roaming\npm\pm2.cmd"
 
 Set-Location $backendDir
-while ($true) {
-    $ts = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
-    "[$ts] starting node src/app.js" | Out-File -Append (Join-Path $logDir "guard.log") -Encoding utf8
-    & $node "src/app.js" *>> (Join-Path $logDir "server.log")
-    $code = $LASTEXITCODE
-    $ts = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
-    "[$ts] node exited with code $code, restarting in 5s" | Out-File -Append (Join-Path $logDir "guard.log") -Encoding utf8
-    Start-Sleep -Seconds 5
-}
+& $pm2 startOrReload "ecosystem.config.js"
+& $pm2 save

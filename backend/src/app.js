@@ -3,11 +3,10 @@ const cors = require('cors');
 const helmet = require('helmet');
 const morgan = require('morgan');
 const http = require('http');
-const WebSocket = require('ws');
+const net = require('net');
 require('dotenv').config();
 
 const { testConnection } = require('./database/pool');
-const { handleChessConnection } = require('./websocket/chessHandler');
 
 // 导入路由
 const authRoutes = require('./routes/auth');
@@ -90,21 +89,45 @@ async function startServer() {
     // 创建 HTTP 服务器
     const server = http.createServer(app);
 
-    // 创建 WebSocket 服务器
-    const wss = new WebSocket.Server({ server });
-
-    // WebSocket 连接处理
-    wss.on('connection', (ws, req) => {
-      const url = new URL(req.url, `http://${req.headers.host}`);
-      const pathParts = url.pathname.split('/'); // /ws/chess/roomId -> ['', 'ws', 'chess', 'roomId']
-      const gameType = pathParts[2]; // 获取 'chess'
-
-      if (gameType === 'chess') {
-        handleChessConnection(ws, req);
-      } else {
-        ws.send(JSON.stringify({ type: 'error', message: '不支持的游戏类型: ' + gameType }));
-        ws.close();
+    // WebSocket 隧道：象棋房间状态是进程内内存，已拆到独立 WS 进程（ws-server.js）。
+    // 这里把 /ws/* 的 HTTP upgrade 原样转发到本机 WS 端口，App 端仍连 ws://host:PORT/ws/...，零改动。
+    const WS_PORT = Number(process.env.WS_PORT || 9091);
+    const WS_HOST = process.env.WS_HOST || '127.0.0.1';
+    server.on('upgrade', (req, clientSocket, head) => {
+      if (!req.url || !req.url.startsWith('/ws/')) {
+        clientSocket.destroy();
+        return;
       }
+      let established = false;
+      const upstream = net.connect(WS_PORT, WS_HOST, () => {
+        established = true;
+        upstream.setTimeout(0); // 连接已建立：取消空闲超时（WS 长连接可能长时间静默，如下棋思考）
+        // 重建原始 HTTP 请求行 + 头部，转发给 WS 进程
+        const lines = [`${req.method} ${req.url} HTTP/1.1`];
+        for (let i = 0; i < req.rawHeaders.length; i += 2) {
+          lines.push(`${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}`);
+        }
+        upstream.write(lines.join('\r\n') + '\r\n\r\n');
+        if (head && head.length) upstream.write(head);
+        // 握手完成后双向透传字节
+        upstream.pipe(clientSocket);
+        clientSocket.pipe(upstream);
+      });
+      // 关键：任一侧 error/close 都要同时销毁两侧 socket。
+      // pipe() 只在源 end 时传播关闭，客户端被 RST（App 被杀/断网）时
+      // clientSocket 是 destroy 而非 end，若不显式销毁 upstream，
+      // WS 进程收不到 close → 象棋房间残留幽灵玩家、槽位永不释放。
+      const cleanup = () => {
+        clientSocket.destroy();
+        upstream.destroy();
+      };
+      upstream.setTimeout(10000, () => {
+        if (!established) cleanup(); // 仅握手挂起保护
+      });
+      upstream.on('error', cleanup);
+      upstream.on('close', cleanup);
+      clientSocket.on('error', cleanup);
+      clientSocket.on('close', cleanup);
     });
 
     // 启动服务器
@@ -123,7 +146,7 @@ async function startServer() {
       console.log(`  模块管理: ${API_PREFIX}/modules/*`);
       console.log(`  聊天消息: ${API_PREFIX}/chat/*`);
       console.log(`  数据导出: ${API_PREFIX}/export/*`);
-      console.log(`  WebSocket: ws://localhost:${PORT}/chess/{roomId}\n`);
+      console.log(`  WebSocket: ws://localhost:${PORT}/ws/chess/{roomId}（隧道转发至 ${WS_HOST}:${WS_PORT}）\n`);
     });
   } catch (error) {
     console.error('启动服务器失败:', error);
