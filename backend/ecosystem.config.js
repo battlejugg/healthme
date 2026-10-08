@@ -28,5 +28,17 @@ module.exports = {
       error_file: 'logs/pm2-ws.err.log',
       time: true,
     },
+    {
+      name: 'healthme-socketio',
+      script: 'src/socketio-server.js',
+      cwd: __dirname,
+      instances: 1, // 掼蛋/24点房间内存态，必须单实例
+      exec_mode: 'fork',
+      autorestart: true,
+      max_memory_restart: '300M',
+      out_file: 'logs/pm2-socketio.log',
+      error_file: 'logs/pm2-socketio.err.log',
+      time: true,
+    },
   ],
 };

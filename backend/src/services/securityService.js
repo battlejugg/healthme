@@ -175,6 +175,59 @@ async function addDeviceBan(deviceId, reason, ttlMs = null) {
   );
 }
 
+// ── 管理后台：封禁列表与解除 ────────────────────────────────
+
+/**
+ * 列出有效 IP 拉黑（顺带清理过期行）
+ */
+async function listBans() {
+  await ensureTable();
+  const now = Date.now();
+  await pool.query('DELETE FROM security_bans WHERE expiresAt <= ?', [now]);
+  const [rows] = await pool.query(
+    'SELECT ip, reason, hits, expiresAt, createdAt FROM security_bans ORDER BY createdAt DESC'
+  );
+  return rows;
+}
+
+/**
+ * 解除 IP 拉黑
+ * @returns {Promise<boolean>} 是否有实际删除
+ */
+async function removeBan(ip) {
+  if (!ip) return false;
+  await ensureTable();
+  const [result] = await pool.query('DELETE FROM security_bans WHERE ip = ?', [ip]);
+  return result.affectedRows > 0;
+}
+
+/**
+ * 列出有效设备拉黑（顺带清理过期行）
+ */
+async function listDeviceBans() {
+  await ensureTable();
+  const now = Date.now();
+  await pool.query(
+    'DELETE FROM device_bans WHERE expiresAt IS NOT NULL AND expiresAt <= ?',
+    [now]
+  );
+  const [rows] = await pool.query(
+    'SELECT deviceId, reason, hits, expiresAt, createdAt FROM device_bans ORDER BY createdAt DESC'
+  );
+  return rows;
+}
+
+/**
+ * 解除设备拉黑
+ * @returns {Promise<boolean>} 是否有实际删除
+ */
+async function removeDeviceBan(deviceId) {
+  if (!deviceId) return false;
+  await ensureTable();
+  const [result] = await pool.query('DELETE FROM device_bans WHERE deviceId = ?', [deviceId]);
+  return result.affectedRows > 0;
+}
+
 // ── 发码前置闸门 ────────────────────────────────────────────
 /**
  * 验证码发送前的风险闸门：拉黑 IP / 拉黑设备 / 物联网号段直接拒绝。
@@ -396,8 +449,12 @@ module.exports = {
   classifyPhone,
   checkBan,
   addBan,
+  listBans,
+  removeBan,
   checkDeviceBan,
   addDeviceBan,
+  listDeviceBans,
+  removeDeviceBan,
   checkSendCodeGate,
   assessRegistration,
   logRegistration,

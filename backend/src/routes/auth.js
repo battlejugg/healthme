@@ -20,6 +20,14 @@ const {
   captchaRequiredFor,
 } = require('../services/captchaService');
 const cfg = require('../config/riskConfig');
+const crypto = require('crypto');
+const {
+  ensureTables,
+  revokeJti,
+  revokeAllForUser,
+  recordLogin,
+  pruneExpired,
+} = require('../services/sessionService');
 
 const router = express.Router();
 
@@ -271,9 +279,10 @@ router.post('/login', [
       });
     }
 
-    // 查找用户
+    // 查找用户（先确保会话表与 users.isDeleted 列就绪——存量库需懒 ALTER）
+    await ensureTables();
     const [users] = await pool.query(
-      'SELECT id, phone, password, nickname, gender, birthDate, avatarUrl, bio, isAdmin, isRestricted FROM users WHERE phone = ?',
+      'SELECT id, phone, password, nickname, gender, birthDate, avatarUrl, bio, isAdmin, isRestricted, isDeleted FROM users WHERE phone = ?',
       [phone]
     );
 
@@ -297,6 +306,15 @@ router.post('/login', [
       });
     }
 
+    // 已注销账号：与密码错误同文案，不泄露注销状态
+    if (user.isDeleted === 1) {
+      await recordLoginFailure(phone, ip);
+      return res.status(401).json({
+        success: false,
+        message: '手机号或密码错误'
+      });
+    }
+
     // 检查账号是否受限
     if (user.isRestricted) {
       return res.status(403).json({
@@ -305,17 +323,31 @@ router.post('/login', [
       });
     }
 
-    // 生成 JWT token
+    // 生成 JWT token（jti 用于会话撤销：踢出设备/改密/注销后旧 token 立即失效）
+    const jti = crypto.randomUUID();
     const token = jwt.sign(
       { 
         userId: user.id, 
         phone: user.phone, 
         nickname: user.nickname,
-        isAdmin: user.isAdmin === 1 
+        isAdmin: user.isAdmin === 1,
+        jti
       },
       process.env.JWT_SECRET,
       { expiresIn: process.env.JWT_EXPIRES_IN || '7d' }
     );
+
+    // 记录登录设备（账号安全中心）+ 清理过期黑名单
+    await ensureTables();
+    await recordLogin({
+      userId: user.id,
+      deviceId: deviceIdOf(req),
+      deviceName: String(req.body.deviceName || '').trim().slice(0, 60),
+      ip,
+      jti,
+      tokenExpiresAt: Date.now() + 7 * 24 * 3600 * 1000
+    });
+    pruneExpired().catch(() => {});
 
     // 更新最后登录时间
     await pool.query(
@@ -372,9 +404,10 @@ router.post('/reset-password', [
       return res.status(400).json({ success: false, message: codeResult.message });
     }
 
-    const [users] = await pool.query('SELECT id FROM users WHERE phone = ?', [phone]);
-    if (users.length === 0) {
-      return res.status(404).json({ success: false, message: '该手机号未注册' });
+    await ensureTables();
+    const [users] = await pool.query('SELECT id, isDeleted FROM users WHERE phone = ?', [phone]);
+    if (users.length === 0 || users[0].isDeleted === 1) {
+      return res.status(404).json({ success: false, message: '账号不存在或已注销' });
     }
 
     const hashedPassword = await bcrypt.hash(newPassword, 10);
@@ -447,7 +480,7 @@ router.get('/me', authenticateToken, async (req, res) => {
   }
 });
 
-// 修改密码
+// 修改密码（成功后撤销该账号全部会话，含当前设备，App 需清 token 回登录页）
 router.put('/password', authenticateToken, [
   body('currentPassword').notEmpty().withMessage('请输入当前密码'),
   body('newPassword').isLength({ min: 6 }).withMessage('新密码至少 6 位')
@@ -461,6 +494,17 @@ router.put('/password', authenticateToken, [
       return res.status(400).json({
         success: false,
         message: errors.array()[0].msg
+      });
+    }
+
+    // 防爆破：持 token 者暴力试当前密码同样受 login_fails 滑动窗口约束
+    const ip = clientIp(req);
+    const lockKey = `uid:${userId}`;
+    const lock = await checkLoginLock(lockKey, '');
+    if (lock.locked) {
+      return res.status(429).json({
+        success: false,
+        message: `尝试过于频繁，请 ${Math.ceil(lock.waitMs / 60000)} 分钟后重试`
       });
     }
 
@@ -480,6 +524,7 @@ router.put('/password', authenticateToken, [
     // 验证当前密码
     const isPasswordValid = await bcrypt.compare(currentPassword, users[0].password);
     if (!isPasswordValid) {
+      await recordLoginFailure(lockKey, ip);
       return res.status(401).json({
         success: false,
         message: '当前密码错误'
@@ -495,9 +540,14 @@ router.put('/password', authenticateToken, [
       [hashedPassword, userId]
     );
 
+    // 密码已变更：撤销全部会话（旧 token 立即失效）
+    await ensureTables();
+    await revokeAllForUser(userId);
+    await clearLoginFailure(lockKey);
+
     res.json({
       success: true,
-      message: '密码修改成功'
+      message: '密码修改成功，请重新登录'
     });
 
   } catch (error) {
@@ -506,6 +556,122 @@ router.put('/password', authenticateToken, [
       success: false,
       message: '服务器错误，请稍后重试'
     });
+  }
+});
+
+// ── 账号安全中心：会话管理 ──────────────────────────────────
+
+// 退出登录：撤销当前会话的 jti（幂等，恒成功）
+router.post('/logout', authenticateToken, async (req, res) => {
+  try {
+    if (req.user.jti) {
+      await ensureTables();
+      await revokeJti(req.user.jti, req.user.userId, Date.now() + 7 * 24 * 3600 * 1000);
+    }
+    res.json({ success: true, message: '已退出登录' });
+  } catch (error) {
+    console.error('退出登录失败:', error);
+    res.status(500).json({ success: false, message: '服务器错误，请稍后重试' });
+  }
+});
+
+// 登录设备列表（当前会话标记 isCurrent）
+router.get('/devices', authenticateToken, async (req, res) => {
+  try {
+    await ensureTables();
+    const [rows] = await pool.query(
+      'SELECT deviceId, deviceName, ip, lastLoginAt, currentJti FROM login_devices WHERE userId = ? ORDER BY lastLoginAt DESC',
+      [req.user.userId]
+    );
+    const list = rows.map((r) => ({
+      deviceId: r.deviceId,
+      deviceName: r.deviceName,
+      ip: r.ip,
+      lastLoginAt: r.lastLoginAt,
+      isCurrent: req.user.jti
+        ? r.currentJti === req.user.jti
+        : r.deviceId === deviceIdOf(req)
+    }));
+    res.json({ success: true, data: { list } });
+  } catch (error) {
+    console.error('获取设备列表失败:', error);
+    res.status(500).json({ success: false, message: '服务器错误，请稍后重试' });
+  }
+});
+
+// 踢出指定设备（撤销其活跃 jti；不提供撤销当前设备，App 用退出登录）
+router.post('/devices/revoke', authenticateToken, [
+  body('deviceId').isString().withMessage('缺少 deviceId')
+], async (req, res) => {
+  try {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      return res.status(400).json({ success: false, message: errors.array()[0].msg });
+    }
+    await ensureTables();
+    const deviceId = String(req.body.deviceId);
+    const [rows] = await pool.query(
+      'SELECT currentJti, tokenExpiresAt FROM login_devices WHERE userId = ? AND deviceId = ?',
+      [req.user.userId, deviceId]
+    );
+    if (rows.length === 0) {
+      return res.status(404).json({ success: false, message: '设备不存在' });
+    }
+    if (req.user.jti && rows[0].currentJti === req.user.jti) {
+      return res.status(400).json({ success: false, message: '不能下线当前设备，请使用退出登录' });
+    }
+    // currentJti 为空表示该设备会话已失效，幂等成功
+    if (rows[0].currentJti) {
+      await revokeJti(rows[0].currentJti, req.user.userId, rows[0].tokenExpiresAt);
+    }
+    res.json({ success: true, message: '设备已下线' });
+  } catch (error) {
+    console.error('撤销设备失败:', error);
+    res.status(500).json({ success: false, message: '服务器错误，请稍后重试' });
+  }
+});
+
+// 注销账号（软删除）：验证当前密码后置 isDeleted=1 并撤销全部会话。
+// 数据保留在库中可审计；手机号仍占号，不支持同号重新注册。
+router.delete('/account', authenticateToken, [
+  body('password').notEmpty().withMessage('请输入当前密码')
+], async (req, res) => {
+  try {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      return res.status(400).json({ success: false, message: errors.array()[0].msg });
+    }
+    const userId = req.user.userId;
+    await ensureTables();
+
+    const ip = clientIp(req);
+    const lockKey = `uid:${userId}`;
+    const lock = await checkLoginLock(lockKey, '');
+    if (lock.locked) {
+      return res.status(429).json({
+        success: false,
+        message: `尝试过于频繁，请 ${Math.ceil(lock.waitMs / 60000)} 分钟后重试`
+      });
+    }
+
+    const [users] = await pool.query('SELECT password FROM users WHERE id = ?', [userId]);
+    if (users.length === 0) {
+      return res.status(404).json({ success: false, message: '用户不存在' });
+    }
+    if (!(await bcrypt.compare(req.body.password, users[0].password))) {
+      await recordLoginFailure(lockKey, ip);
+      return res.status(401).json({ success: false, message: '当前密码错误' });
+    }
+
+    await pool.query('UPDATE users SET isDeleted = 1 WHERE id = ?', [userId]);
+    await ensureTables();
+    await revokeAllForUser(userId);
+    await clearLoginFailure(lockKey);
+
+    res.json({ success: true, message: '账号已注销' });
+  } catch (error) {
+    console.error('注销账号失败:', error);
+    res.status(500).json({ success: false, message: '服务器错误，请稍后重试' });
   }
 });
 

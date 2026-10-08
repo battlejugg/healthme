@@ -16,6 +16,9 @@ const gameRoutes = require('./routes/game');
 const moduleRoutes = require('./routes/modules');
 const chatRoutes = require('./routes/chat');
 const exportRoutes = require('./routes/export');
+const pointsRoutes = require('./routes/points');
+const adminRoutes = require('./routes/admin');
+const messagesRoutes = require('./routes/messages');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -47,6 +50,47 @@ app.use(`${API_PREFIX}/game`, gameRoutes);
 app.use(`${API_PREFIX}/modules`, moduleRoutes);
 app.use(`${API_PREFIX}/chat`, chatRoutes);
 app.use(`${API_PREFIX}/export`, exportRoutes);
+app.use(`${API_PREFIX}/points`, pointsRoutes);
+app.use(`${API_PREFIX}/admin`, adminRoutes);
+app.use(`${API_PREFIX}/messages`, messagesRoutes);
+
+// 管理后台 Web 静态页（页面本身无敏感数据，所有数据走需 JWT 的 /api/v1/admin/*）
+// 保留 CSP 但去掉 upgrade-insecure-requests：LAN 内 http 访问下该指令会把
+// 同源 http 的 API 调用升级到 https 而失败；脚本/样式均为本站可控静态文件。
+const path = require('path');
+app.use('/admin-web', helmet({
+  contentSecurityPolicy: {
+    directives: {
+      ...helmet.contentSecurityPolicy.getDefaultDirectives(),
+      'upgrade-insecure-requests': null,
+    },
+  },
+}), express.static(path.join(__dirname, '../admin-web')));
+
+// 掼蛋/24点 socket.io：房间状态是进程内内存，已拆到独立进程（socketio-server.js）。
+// HTTP 轮询请求代理转发到本机 socket.io 端口（与 /ws/* 隧道同理），
+// App 端仍连 http://host:PORT（path=/socket.io），零改动。
+// 注意：必须用 http.request 解析上游响应（状态行/头/体分离），
+// 不能把原始字节直接 pipe 给 res，否则响应被双层包裹导致客户端解析失败。
+const SIO_PORT = Number(process.env.SOCKETIO_PORT || 9092);
+const SIO_HOST = process.env.SOCKETIO_HOST || '127.0.0.1';
+app.use('/socket.io', (req, res) => {
+  const proxyReq = http.request({
+    host: SIO_HOST,
+    port: SIO_PORT,
+    method: req.method,
+    path: req.originalUrl,
+    headers: req.headers,
+  }, (proxyRes) => {
+    res.writeHead(proxyRes.statusCode, proxyRes.headers);
+    proxyRes.pipe(res);
+  });
+  proxyReq.on('error', () => {
+    if (!res.headersSent) res.status(502).end();
+    else res.destroy();
+  });
+  req.pipe(proxyReq); // POST 轮询携带的报文
+});
 
 // 404 处理
 app.use((req, res) => {
@@ -89,17 +133,25 @@ async function startServer() {
     // 创建 HTTP 服务器
     const server = http.createServer(app);
 
-    // WebSocket 隧道：象棋房间状态是进程内内存，已拆到独立 WS 进程（ws-server.js）。
-    // 这里把 /ws/* 的 HTTP upgrade 原样转发到本机 WS 端口，App 端仍连 ws://host:PORT/ws/...，零改动。
+    // WebSocket 隧道：象棋房间状态是进程内内存，已拆到独立 WS 进程（ws-server.js）；
+    // 掼蛋/24点走 socket.io 独立进程（socketio-server.js）。
+    // 这里把 HTTP upgrade 原样转发到对应本机端口，App 端仍连 ws://host:PORT/...，零改动。
     const WS_PORT = Number(process.env.WS_PORT || 9091);
     const WS_HOST = process.env.WS_HOST || '127.0.0.1';
     server.on('upgrade', (req, clientSocket, head) => {
-      if (!req.url || !req.url.startsWith('/ws/')) {
+      if (!req.url) {
+        clientSocket.destroy();
+        return;
+      }
+      let upstreamPort = 0;
+      if (req.url.startsWith('/ws/')) upstreamPort = WS_PORT;
+      else if (req.url.startsWith('/socket.io')) upstreamPort = SIO_PORT;
+      else {
         clientSocket.destroy();
         return;
       }
       let established = false;
-      const upstream = net.connect(WS_PORT, WS_HOST, () => {
+      const upstream = net.connect(upstreamPort, WS_HOST, () => {
         established = true;
         upstream.setTimeout(0); // 连接已建立：取消空闲超时（WS 长连接可能长时间静默，如下棋思考）
         // 重建原始 HTTP 请求行 + 头部，转发给 WS 进程
@@ -146,6 +198,7 @@ async function startServer() {
       console.log(`  模块管理: ${API_PREFIX}/modules/*`);
       console.log(`  聊天消息: ${API_PREFIX}/chat/*`);
       console.log(`  数据导出: ${API_PREFIX}/export/*`);
+      console.log(`  积分功能: ${API_PREFIX}/points/*`);
       console.log(`  WebSocket: ws://localhost:${PORT}/ws/chess/{roomId}（隧道转发至 ${WS_HOST}:${WS_PORT}）\n`);
     });
   } catch (error) {

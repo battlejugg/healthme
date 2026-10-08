@@ -1,8 +1,9 @@
 const jwt = require('jsonwebtoken');
 require('dotenv').config();
+const { isJtiRevoked, ensureTables } = require('../services/sessionService');
 
 // JWT 认证中间件
-function authenticateToken(req, res, next) {
+async function authenticateToken(req, res, next) {
   const authHeader = req.headers['authorization'];
   const token = authHeader && authHeader.split(' ')[1]; // Bearer TOKEN
 
@@ -15,6 +16,17 @@ function authenticateToken(req, res, next) {
 
   try {
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    // 会话撤销检查：仅对带 jti 的新 token 查黑名单（主键单行查）。
+    // 无 jti 的存量旧 token 放行——最长 7 天自然过期，拒绝会全体踢人。
+    if (decoded.jti) {
+      await ensureTables();
+      if (await isJtiRevoked(decoded.jti)) {
+        return res.status(401).json({
+          success: false,
+          message: '登录已失效，请重新登录'
+        });
+      }
+    }
     req.user = decoded;
     next();
   } catch (error) {

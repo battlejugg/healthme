@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>HealthMe 管理后台</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- 登录视图 -->
+  <div id="login-view" class="login-wrap hidden">
+    <div class="login-card">
+      <h1>HealthMe 管理后台</h1>
+      <p class="muted">仅管理员账号可登录</p>
+      <label>手机号<input id="login-phone" type="tel" autocomplete="username"></label>
+      <label>密码<input id="login-password" type="password" autocomplete="current-password"></label>
+      <button id="login-btn" class="primary">登录</button>
+      <div id="login-error" class="error"></div>
+    </div>
+  </div>
+
+  <!-- 主视图 -->
+  <div id="main-view" class="hidden">
+    <header>
+      <span class="brand">HealthMe 管理后台</span>
+      <span id="whoami" class="muted"></span>
+      <button id="logout-btn">退出</button>
+    </header>
+    <nav id="tabs">
+      <button data-tab="users" class="active">用户管理</button>
+      <button data-tab="payments">交费总览</button>
+      <button data-tab="bans">封禁管理</button>
+      <button data-tab="points">积分调整</button>
+      <button data-tab="announcements">公告管理</button>
+    </nav>
+    <main>
+      <section id="tab-users">
+        <div class="toolbar">
+          <input id="users-keyword" placeholder="搜索手机号/昵称">
+          <button id="users-search">搜索</button>
+        </div>
+        <table>
+          <thead><tr><th>ID</th><th>手机号</th><th>昵称</th><th>积分</th><th>受限</th><th>会员</th><th>管理员</th><th>注册于</th><th>操作</th></tr></thead>
+          <tbody id="users-tbody"></tbody>
+        </table>
+        <div class="pager"><button id="users-prev">上一页</button><span id="users-pageinfo"></span><button id="users-next">下一页</button></div>
+      </section>
+
+      <section id="tab-payments" class="hidden">
+        <div class="toolbar">
+          <input id="pay-userid" type="number" placeholder="用户ID（可选）">
+          <input id="pay-from" type="date">
+          <input id="pay-to" type="date">
+          <button id="pay-search">查询</button>
+        </div>
+        <table>
+          <thead><tr><th>ID</th><th>用户</th><th>金额(元)</th><th>交费日期</th><th>备注</th><th>状态</th><th>录入人</th><th>操作</th></tr></thead>
+          <tbody id="pay-tbody"></tbody>
+        </table>
+        <div class="pager"><button id="pay-prev">上一页</button><span id="pay-pageinfo"></span><button id="pay-next">下一页</button></div>
+      </section>
+
+      <section id="tab-bans" class="hidden">
+        <div class="ban-cols">
+          <div class="ban-col">
+            <h3>IP 封禁</h3>
+            <div class="toolbar">
+              <input id="ban-ip" placeholder="IP 地址">
+              <input id="ban-ip-reason" placeholder="原因">
+              <input id="ban-ip-ttl" type="number" value="24" title="时长（小时）" style="width:5em">
+              <button id="ban-ip-add">拉黑</button>
+            </div>
+            <table>
+              <thead><tr><th>IP</th><th>原因</th><th>命中</th><th>到期</th><th></th></tr></thead>
+              <tbody id="ban-ip-tbody"></tbody>
+            </table>
+          </div>
+          <div class="ban-col">
+            <h3>设备封禁</h3>
+            <div class="toolbar">
+              <input id="ban-dev" placeholder="设备指纹(hex)">
+              <input id="ban-dev-reason" placeholder="原因">
+              <label><input id="ban-dev-perm" type="checkbox">永久</label>
+              <button id="ban-dev-add">拉黑</button>
+            </div>
+            <table>
+              <thead><tr><th>设备</th><th>原因</th><th>命中</th><th>到期</th><th></th></tr></thead>
+              <tbody id="ban-dev-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <section id="tab-points" class="hidden">
+        <div class="toolbar">
+          <input id="adj-userid" type="number" placeholder="用户ID">
+          <input id="adj-delta" type="number" placeholder="±积分（正发放/负回收）">
+          <input id="adj-reason" placeholder="原因">
+          <button id="adj-submit" class="primary">执行调整</button>
+        </div>
+        <h3>调整记录</h3>
+        <table>
+          <thead><tr><th>ID</th><th>用户</th><th>变动</th><th>原因</th><th>操作人</th><th>时间</th></tr></thead>
+          <tbody id="adj-tbody"></tbody>
+        </table>
+        <div class="pager"><button id="adj-prev">上一页</button><span id="adj-pageinfo"></span><button id="adj-next">下一页</button></div>
+      </section>
+
+      <section id="tab-announcements" class="hidden">
+        <div class="toolbar">
+          <input id="ann-title" placeholder="公告标题" style="flex:1;min-width:12em">
+          <input id="ann-body" placeholder="公告正文（可选）" style="flex:2;min-width:16em">
+          <button id="ann-submit" class="primary">发布公告</button>
+        </div>
+        <h3>已发布公告</h3>
+        <table>
+          <thead><tr><th>ID</th><th>标题</th><th>正文</th><th>发布人</th><th>时间</th></tr></thead>
+          <tbody id="ann-tbody"></tbody>
+        </table>
+        <div class="pager"><button id="ann-prev">上一页</button><span id="ann-pageinfo"></span><button id="ann-next">下一页</button></div>
+      </section>
+    </main>
+    <div id="toast" class="hidden"></div>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>

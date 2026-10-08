@@ -15,6 +15,10 @@ const { handleChessConnection } = require('./websocket/chessHandler');
 
 const WS_PORT = Number(process.env.WS_PORT || 9091);
 const WS_HOST = process.env.WS_HOST || '127.0.0.1';
+// 绑定地址与连接地址分离：容器部署时 ws 服务需 bind 0.0.0.0 才能被 http 容器
+// 经 docker 网络访问，而 WS_HOST 仍表示 http 侧"连接目标"（服务名）。
+// 默认回落到 WS_HOST，保持裸机（127.0.0.1）行为不变。
+const WS_BIND_HOST = process.env.WS_BIND_HOST || WS_HOST;
 
 const server = http.createServer((req, res) => {
   // 本进程只服务 WebSocket upgrade；普通 HTTP 请求返回 426
@@ -40,8 +44,8 @@ server.on('upgrade', (req, socket, head) => {
   });
 });
 
-server.listen(WS_PORT, WS_HOST, () => {
-  console.log(`♟️  Chess WS 进程已启动: ws://${WS_HOST}:${WS_PORT}/ws/chess/{roomId}`);
+server.listen(WS_PORT, WS_BIND_HOST, () => {
+  console.log(`♟️  Chess WS 进程已启动: bind=${WS_BIND_HOST}:${WS_PORT} path=/ws/chess/{roomId}`);
 });
 
 process.on('SIGTERM', () => {

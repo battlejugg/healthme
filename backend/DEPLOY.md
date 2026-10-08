@@ -71,6 +71,32 @@ npm start
 
 服务启动后，API 地址为：`http://localhost:3000/api/v1`
 
+## Docker Compose 部署（推荐上云方式）
+
+单机 PM2 方案适合内网/家庭部署；正式发布到互联网建议用本方案（Linux 云主机装 Docker 后一键起）。
+
+架构：`nginx(80/443, TLS) → http(Node cluster) → ws(象棋单实例)`，SQLite 数据在命名卷 `healthme-data`。
+
+```bash
+cd backend
+cp .env.docker.example .env      # 填 JWT_SECRET（openssl rand -hex 32）、HTTP_WORKERS 等
+mkdir -p docker/certs            # 放 fullchain.pem / privkey.pem（Let's Encrypt/云厂商证书）
+# 编辑 deploy/nginx.docker.conf 把 server_name 换成真实域名
+docker compose up -d --build
+docker compose ps                # 三个服务应全部 healthy
+```
+
+说明与注意：
+
+- 首次启动 entrypoint 自动建库+灌默认数据（仅 http 服务执行，ws 服务不碰数据库）
+- 已有 SQLite 文件时放入卷即可平滑接管：`docker compose cp` 或挂 bind mount 后 `docker compose up`
+- 数据备份（WAL 下必须用 SQLite Backup API，不能裸复制文件）：
+  `docker compose exec http node -e "require('better-sqlite3')('./data/healthme.db').backup('./data/healthme-backup.db').then(()=>console.log('ok'))"`，
+  再把卷里的备份文件拷出：`docker compose cp http:/app/data/healthme-backup.db ./backup-$(date +%F).db`
+- 升级：`git pull && docker compose up -d --build`（无停机要求低时可接受秒级重启）
+- 日志：`docker compose logs -f http`；worker 数改 `.env` 的 `HTTP_WORKERS` 后 `docker compose up -d` 重建 http
+- 从内网版迁移：App 端 release 的 `SERVER_URL` 改 `https://你的域名`，删除 network_security_config.xml 的明文 IP 例外后重新打包
+
 ## API 接口文档
 
 ### 认证接口

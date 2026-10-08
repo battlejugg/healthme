@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS users (
     isRestricted INTEGER DEFAULT 0,
     isPaidUser INTEGER DEFAULT 0,
     isAdmin INTEGER DEFAULT 0,
+    isDeleted INTEGER DEFAULT 0,
     lastLoginAt DATETIME DEFAULT NULL,
     createdAt DATETIME DEFAULT CURRENT_TIMESTAMP,
     updatedAt DATETIME DEFAULT CURRENT_TIMESTAMP
@@ -361,3 +362,101 @@ CREATE TABLE IF NOT EXISTS captchas (
     createdAt INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_captcha_ip ON captchas(ip, createdAt);
+
+-- 24. 交费记录表（积分金额来源；管理员代录，录错软删作废、积分实时回退）
+CREATE TABLE IF NOT EXISTS payment_records (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    userId INTEGER NOT NULL,
+    amount DECIMAL(10,2) NOT NULL,
+    paidAt DATE NOT NULL,
+    note VARCHAR(200) DEFAULT '',
+    recordedBy INTEGER NOT NULL,
+    status INTEGER NOT NULL DEFAULT 1,
+    createdAt DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (userId) REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_payment_user ON payment_records(userId, status);
+
+-- 25. 积分流水账本（只记赠送转移；earned 由交费+时长动态计算，不落账本）
+CREATE TABLE IF NOT EXISTS points_ledger (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    fromUserId INTEGER NOT NULL,
+    toUserId INTEGER NOT NULL,
+    amount INTEGER NOT NULL,
+    message VARCHAR(100) DEFAULT '',
+    createdAt DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (fromUserId) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (toUserId) REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_ledger_from ON points_ledger(fromUserId, createdAt);
+CREATE INDEX IF NOT EXISTS idx_ledger_to ON points_ledger(toUserId, createdAt);
+
+-- 26. 管理员积分调整表（发放/回收；与用户间赠送流水分离）
+CREATE TABLE IF NOT EXISTS points_adjustments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    userId INTEGER NOT NULL,
+    delta INTEGER NOT NULL,
+    reason VARCHAR(200) DEFAULT '',
+    operatorId INTEGER NOT NULL,
+    createdAt DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (userId) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (operatorId) REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_adjust_user ON points_adjustments(userId, createdAt);
+
+-- 27. 每日健康记录云备份（App 本地 Room daily_health_records 单向备份；
+--     运行时由 routes/health.js ensureDailyTable 懒建）
+CREATE TABLE IF NOT EXISTS daily_health_records (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    userId INTEGER NOT NULL,
+    date TEXT NOT NULL,
+    waterGlasses INTEGER DEFAULT 0,
+    vegetableServings INTEGER DEFAULT 0,
+    fruitServings INTEGER DEFAULT 0,
+    exerciseMinutes INTEGER DEFAULT 0,
+    sleepBeforeMidnight INTEGER DEFAULT 0,
+    sleepHours REAL DEFAULT 0,
+    breakfastEaten INTEGER DEFAULT 0,
+    sunExposureMinutes INTEGER DEFAULT 0,
+    readingMinutes INTEGER DEFAULT 0,
+    cigarettesSmoked INTEGER DEFAULT 0,
+    alcoholDrinks INTEGER DEFAULT 0,
+    sugarIntake INTEGER DEFAULT 0,
+    friedFoodServings INTEGER DEFAULT 0,
+    screenTimeHours REAL DEFAULT 0,
+    lateNightSnack INTEGER DEFAULT 0,
+    sedentaryHours INTEGER DEFAULT 0,
+    teethBrushings INTEGER DEFAULT 0,
+    dentalCleaning INTEGER DEFAULT 0,
+    totalScore INTEGER DEFAULT 0,
+    bonusScore INTEGER DEFAULT 0,
+    penaltyScore INTEGER DEFAULT 0,
+    updatedAt DATETIME DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(userId, date),
+    FOREIGN KEY (userId) REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_daily_health_user_date ON daily_health_records(userId, date);
+
+-- 28. 登录设备记录（账号安全中心；运行时由 services/sessionService.js ensureTables 懒建，
+--     存量库 users.isDeleted 列也由该服务懒 ALTER）
+CREATE TABLE IF NOT EXISTS login_devices (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    userId INTEGER NOT NULL,
+    deviceId VARCHAR(64) NOT NULL DEFAULT '',
+    deviceName VARCHAR(60) NOT NULL DEFAULT '',
+    ip VARCHAR(64) DEFAULT '',
+    currentJti VARCHAR(36) NOT NULL DEFAULT '',
+    tokenExpiresAt INTEGER NOT NULL DEFAULT 0,
+    lastLoginAt INTEGER NOT NULL,
+    UNIQUE(userId, deviceId)
+);
+CREATE INDEX IF NOT EXISTS idx_ld_user ON login_devices(userId);
+
+-- 29. JWT jti 黑名单（踢出设备/改密/注销时写入；authenticateToken 查询；过期行自动清理）
+CREATE TABLE IF NOT EXISTS revoked_tokens (
+    jti VARCHAR(36) PRIMARY KEY,
+    userId INTEGER NOT NULL,
+    expiresAt INTEGER NOT NULL,
+    revokedAt INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_rt_expires ON revoked_tokens(expiresAt);

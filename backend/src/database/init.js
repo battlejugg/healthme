@@ -47,10 +47,9 @@ async function seedDefaultTags(db) {
   ];
 
   for (const [name, icon, order] of categories) {
-    db.run(
-      'INSERT OR IGNORE INTO tag_categories (categoryName, categoryIcon, sortOrder) VALUES (?, ?, ?)',
-      [name, icon, order]
-    );
+    db.prepare(
+      'INSERT OR IGNORE INTO tag_categories (categoryName, categoryIcon, sortOrder) VALUES (?, ?, ?)'
+    ).run(name, icon, order);
   }
 
   // 获取分类ID
@@ -95,11 +94,10 @@ async function seedDefaultModules(db) {
   ];
 
   for (const [key, name, desc, icon, type, version, url, pkg] of modules) {
-    db.run(
+    db.prepare(
       `INSERT OR IGNORE INTO modules (moduleKey, moduleName, moduleDesc, moduleIcon, moduleType, version, downloadUrl, packageName) 
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      [key, name, desc, icon, type, version, url, pkg]
-    );
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(key, name, desc, icon, type, version, url, pkg);
   }
 
   console.log('✅ 默认模块数据插入成功\n');

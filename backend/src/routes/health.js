@@ -1,6 +1,6 @@
 const express = require('express');
 const { body, validationResult, query } = require('express-validator');
-const { pool, db } = require('../database/pool');
+const { pool, getDb } = require('../database/pool');
 const { authenticateToken } = require('../middleware/auth');
 
 const router = express.Router();
@@ -795,6 +795,210 @@ router.get('/summary', async (req, res) => {
       success: false,
       message: '服务器错误'
     });
+  }
+});
+
+// ============================================
+// 每日健康记录 API（App 本地 Room daily_health_records 的云端备份）
+// 单向备份+恢复：本地是唯一录入源，这里只做 upsert 存储
+// ============================================
+
+const DAILY_FIELDS = [
+  'waterGlasses', 'vegetableServings', 'fruitServings', 'exerciseMinutes',
+  'sleepBeforeMidnight', 'sleepHours', 'breakfastEaten', 'sunExposureMinutes',
+  'readingMinutes', 'cigarettesSmoked', 'alcoholDrinks', 'sugarIntake',
+  'friedFoodServings', 'screenTimeHours', 'lateNightSnack', 'sedentaryHours',
+  'teethBrushings', 'dentalCleaning',
+  'totalScore', 'bonusScore', 'penaltyScore'
+];
+const BOOL_FIELDS = new Set(['sleepBeforeMidnight', 'breakfastEaten', 'lateNightSnack', 'dentalCleaning']);
+
+let dailyTableReady = false;
+async function ensureDailyTable() {
+  if (dailyTableReady) return;
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS daily_health_records (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      userId INTEGER NOT NULL,
+      date TEXT NOT NULL,
+      waterGlasses INTEGER DEFAULT 0,
+      vegetableServings INTEGER DEFAULT 0,
+      fruitServings INTEGER DEFAULT 0,
+      exerciseMinutes INTEGER DEFAULT 0,
+      sleepBeforeMidnight INTEGER DEFAULT 0,
+      sleepHours REAL DEFAULT 0,
+      breakfastEaten INTEGER DEFAULT 0,
+      sunExposureMinutes INTEGER DEFAULT 0,
+      readingMinutes INTEGER DEFAULT 0,
+      cigarettesSmoked INTEGER DEFAULT 0,
+      alcoholDrinks INTEGER DEFAULT 0,
+      sugarIntake INTEGER DEFAULT 0,
+      friedFoodServings INTEGER DEFAULT 0,
+      screenTimeHours REAL DEFAULT 0,
+      lateNightSnack INTEGER DEFAULT 0,
+      sedentaryHours INTEGER DEFAULT 0,
+      teethBrushings INTEGER DEFAULT 0,
+      dentalCleaning INTEGER DEFAULT 0,
+      totalScore INTEGER DEFAULT 0,
+      bonusScore INTEGER DEFAULT 0,
+      penaltyScore INTEGER DEFAULT 0,
+      updatedAt DATETIME DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE(userId, date),
+      FOREIGN KEY (userId) REFERENCES users(id) ON DELETE CASCADE
+    )
+  `);
+  await pool.query(
+    'CREATE INDEX IF NOT EXISTS idx_daily_health_user_date ON daily_health_records(userId, date)'
+  );
+  // 存量表懒加列（刷牙/洗牙）
+  const cols = await pool.query(
+    "SELECT name FROM pragma_table_info('daily_health_records')"
+  );
+  const colNames = new Set(cols[0].map((c) => c.name));
+  if (!colNames.has('teethBrushings')) {
+    await pool.query('ALTER TABLE daily_health_records ADD COLUMN teethBrushings INTEGER DEFAULT 0');
+  }
+  if (!colNames.has('dentalCleaning')) {
+    await pool.query('ALTER TABLE daily_health_records ADD COLUMN dentalCleaning INTEGER DEFAULT 0');
+  }
+  dailyTableReady = true;
+}
+
+function normalizeDaily(r) {
+  const out = {};
+  for (const f of DAILY_FIELDS) {
+    let v = r[f];
+    if (v === undefined || v === null) v = 0;
+    if (BOOL_FIELDS.has(f)) v = v ? 1 : 0;
+    out[f] = v;
+  }
+  return out;
+}
+
+async function touchSyncLog(userId) {
+  await pool.query(
+    `INSERT INTO sync_logs (userId, dataType, lastSyncAt, syncVersion)
+     VALUES (?, 'daily_health', datetime('now'), 1)
+     ON CONFLICT(userId, dataType) DO UPDATE SET
+       lastSyncAt = datetime('now'),
+       syncVersion = syncVersion + 1`,
+    [userId]
+  );
+}
+
+const UPSERT_DAILY = `
+  INSERT INTO daily_health_records (userId, date, ${DAILY_FIELDS.join(', ')})
+  VALUES (?, ?, ${DAILY_FIELDS.map(() => '?').join(', ')})
+  ON CONFLICT(userId, date) DO UPDATE SET
+    ${DAILY_FIELDS.map((f) => `${f} = excluded.${f}`).join(',\n    ')},
+    updatedAt = CURRENT_TIMESTAMP
+`;
+
+// 单条上传（保存即推）
+router.post('/daily-records', [
+  body('date').matches(/^\d{4}-\d{2}-\d{2}$/).withMessage('date 格式为 YYYY-MM-DD')
+], async (req, res) => {
+  try {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      return res.status(400).json({ success: false, message: errors.array()[0].msg });
+    }
+    const userId = req.user.userId;
+    await ensureDailyTable();
+    const n = normalizeDaily(req.body);
+    await pool.query(UPSERT_DAILY, [userId, req.body.date, ...DAILY_FIELDS.map((f) => n[f])]);
+    await touchSyncLog(userId);
+    res.json({ success: true, message: '健康记录同步成功' });
+  } catch (error) {
+    console.error('同步每日健康记录失败:', error);
+    res.status(500).json({ success: false, message: '服务器错误' });
+  }
+});
+
+// 批量上传（手动全量备份）
+router.post('/daily-records/batch', async (req, res) => {
+  try {
+    const userId = req.user.userId;
+    const { records } = req.body;
+    if (!Array.isArray(records) || records.length === 0) {
+      return res.status(400).json({ success: false, message: 'records 必须是非空数组' });
+    }
+    if (records.length > 500) {
+      return res.status(400).json({ success: false, message: '单次最多同步500条记录' });
+    }
+    for (const r of records) {
+      if (!r || typeof r.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(r.date)) {
+        return res.status(400).json({ success: false, message: '存在 date 格式非法的记录' });
+      }
+    }
+    await ensureDailyTable();
+    const stmt = getDb().prepare(UPSERT_DAILY);
+    const insertMany = getDb().transaction((rows) => {
+      for (const r of rows) {
+        const n = normalizeDaily(r);
+        stmt.run(userId, r.date, ...DAILY_FIELDS.map((f) => n[f]));
+      }
+    });
+    insertMany(records);
+    await touchSyncLog(userId);
+    res.json({ success: true, data: { received: records.length } });
+  } catch (error) {
+    console.error('批量同步每日健康记录失败:', error);
+    res.status(500).json({ success: false, message: '服务器错误' });
+  }
+});
+
+// 全量拉取（云端恢复）
+router.get('/daily-records', [
+  query('startDate').optional().matches(/^\d{4}-\d{2}-\d{2}$/),
+  query('endDate').optional().matches(/^\d{4}-\d{2}-\d{2}$/)
+], async (req, res) => {
+  try {
+    const userId = req.user.userId;
+    await ensureDailyTable();
+    let sql = 'SELECT * FROM daily_health_records WHERE userId = ?';
+    const params = [userId];
+    if (req.query.startDate) {
+      sql += ' AND date >= ?';
+      params.push(req.query.startDate);
+    }
+    if (req.query.endDate) {
+      sql += ' AND date <= ?';
+      params.push(req.query.endDate);
+    }
+    sql += ' ORDER BY date ASC LIMIT 1000';
+    const [records] = await pool.query(sql, params);
+    res.json({ success: true, data: records });
+  } catch (error) {
+    console.error('获取每日健康记录失败:', error);
+    res.status(500).json({ success: false, message: '服务器错误' });
+  }
+});
+
+// 云端备份概况
+router.get('/daily-records/stats', async (req, res) => {
+  try {
+    const userId = req.user.userId;
+    await ensureDailyTable();
+    const [[stat]] = await pool.query(
+      'SELECT COUNT(*) AS count, MAX(date) AS latestDate FROM daily_health_records WHERE userId = ?',
+      [userId]
+    );
+    const [logs] = await pool.query(
+      "SELECT lastSyncAt FROM sync_logs WHERE userId = ? AND dataType = 'daily_health'",
+      [userId]
+    );
+    res.json({
+      success: true,
+      data: {
+        count: stat?.count || 0,
+        latestDate: stat?.latestDate || null,
+        lastSyncAt: logs[0]?.lastSyncAt || null
+      }
+    });
+  } catch (error) {
+    console.error('获取健康备份概况失败:', error);
+    res.status(500).json({ success: false, message: '服务器错误' });
   }
 });
 

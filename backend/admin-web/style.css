@@ -1,0 +1,53 @@
+/* HealthMe 管理后台样式 */
+* { box-sizing: border-box; }
+body { margin: 0; font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; background: #101820; color: #e8f0f5; }
+.hidden { display: none !important; }
+.muted { color: #8aa0ad; }
+.error { color: #ff7a7a; min-height: 1.2em; margin-top: 8px; }
+
+/* 登录 */
+.login-wrap { display: flex; align-items: center; justify-content: center; min-height: 100vh; }
+.login-card { background: #16222c; padding: 32px; border-radius: 12px; width: 320px; box-shadow: 0 8px 30px rgba(0,0,0,.4); }
+.login-card h1 { font-size: 20px; margin: 0 0 4px; }
+.login-card label { display: block; margin: 14px 0 0; font-size: 13px; color: #9db3c0; }
+.login-card input { width: 100%; margin-top: 4px; padding: 10px; border-radius: 8px; border: 1px solid #2c3e4c; background: #0d151c; color: #fff; }
+
+/* 头部与页签 */
+header { display: flex; align-items: center; gap: 12px; padding: 12px 20px; background: #16222c; }
+header .brand { font-weight: 700; }
+header #whoami { margin-left: auto; }
+nav#tabs { display: flex; gap: 4px; padding: 8px 20px 0; background: #16222c; }
+nav#tabs button { background: transparent; color: #9db3c0; border: none; padding: 10px 16px; cursor: pointer; font-size: 14px; border-bottom: 2px solid transparent; }
+nav#tabs button.active { color: #6fd3ff; border-bottom-color: #6fd3ff; }
+main { padding: 16px 20px; }
+
+/* 通用控件 */
+button { background: #24313d; color: #e8f0f5; border: 1px solid #34485a; border-radius: 8px; padding: 7px 14px; cursor: pointer; font-size: 13px; }
+button:hover { background: #2d3d4c; }
+button:disabled { opacity: .4; cursor: default; }
+button.primary { background: #1e88e5; border-color: #1e88e5; color: #fff; }
+button.chip { padding: 3px 10px; font-size: 12px; margin-right: 4px; }
+button.chip.on { background: #1e88e5; border-color: #1e88e5; color: #fff; }
+.toolbar { display: flex; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
+.toolbar input { padding: 8px 10px; border-radius: 8px; border: 1px solid #2c3e4c; background: #0d151c; color: #fff; }
+
+/* 表格 */
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #223140; }
+th { color: #8aa0ad; font-weight: 500; }
+.ops { white-space: nowrap; }
+.on-dot { color: #6fd3ff; }
+.off-dot { color: #46586a; }
+.pos { color: #7ee2a8; }
+.neg { color: #ff9a8c; }
+
+/* 分页 */
+.pager { display: flex; align-items: center; gap: 12px; margin-top: 12px; }
+
+/* 封禁双栏 */
+.ban-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+.ban-col h3 { margin: 0 0 8px; }
+
+/* toast */
+#toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); background: #1f3a2d; color: #b8f5cf; padding: 10px 20px; border-radius: 8px; box-shadow: 0 4px 16px rgba(0,0,0,.5); }
+#toast.error { background: #3a1f1f; color: #ffb8b8; }

@@ -1,0 +1,85 @@
+# HealthMe 后端 Docker Compose 编排
+# 用法（Linux 云主机）：
+#   1. cp .env.docker.example .env，填入 JWT_SECRET 等
+#   2. docker compose up -d --build
+# 说明：
+#   - http：Node cluster 多 worker（HTTP_WORKERS 按云机 CPU 设置）
+#   - ws  ：象棋 WebSocket 单实例（房间内存态），仅内网可达，经 http 隧道转发
+#   - nginx：对外 80/443，TLS 终结 + 反代；证书挂 docker/certs/
+#   - 数据库：SQLite（better-sqlite3/WAL），命名卷 healthme-data 持久化
+#   - 业务配置（JWT/短信/风控等）统一放同目录 .env，经 env_file 注入；
+#     environment 块只放"容器拓扑"相关的覆盖值（服务名、绑定地址、DB 路径）
+
+name: healthme
+
+services:
+  ws:
+    build: .
+    image: healthme-backend:latest
+    command: ["node", "src/ws-server.js"]
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      WS_PORT: "9091"
+      WS_HOST: ws            # 本服务在 compose 网络内的名字（隧道连接目标）
+      WS_BIND_HOST: 0.0.0.0  # 容器内必须全网卡绑定，http 容器才能经网络访问
+    restart: unless-stopped
+    networks: [backend]
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('net').connect(9091,'127.0.0.1').on('connect',()=>process.exit(0)).on('error',()=>process.exit(1)).setTimeout(3000,()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  http:
+    build: .
+    image: healthme-backend:latest
+    command: ["node", "src/cluster-master.js"]
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      PORT: "9090"
+      DB_PATH: /app/data/healthme.db
+      DB_INIT: "1"           # 仅 http 服务负责首启初始化数据库
+      WS_PORT: "9091"
+      WS_HOST: ws            # docker DNS 解析到 ws 服务
+      HTTP_WORKERS: ${HTTP_WORKERS:-4}
+      JWT_SECRET: ${JWT_SECRET:?必须在 .env 中设置}
+    volumes:
+      - healthme-data:/app/data
+    expose: ["9090"]
+    depends_on:
+      ws:
+        condition: service_healthy
+    restart: unless-stopped
+    networks: [backend]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:9090/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  nginx:
+    image: nginx:1.27-alpine
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/nginx.docker.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./docker/certs:/etc/nginx/certs:ro
+    depends_on:
+      http:
+        condition: service_healthy
+    restart: unless-stopped
+    networks: [backend]
+
+networks:
+  backend:
+    driver: bridge
+
+volumes:
+  healthme-data:
