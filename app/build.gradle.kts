@@ -13,8 +13,8 @@ android {
         applicationId = "com.example.healthme"
         minSdk = 24
         targetSdk = 34
-        versionCode = 2
-        versionName = "1.1"
+        versionCode = 4
+        versionName = "1.3"
         vectorDrawables { useSupportLibrary = true }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -72,7 +72,7 @@ android {
 }
 
 android {
-    dynamicFeatures += setOf(":chess")
+    dynamicFeatures += setOf(":chess", ":features")
 }
 
 dependencies {

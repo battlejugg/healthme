@@ -120,6 +120,8 @@ fun RegisterScreen(navController: NavController, phone: String, loginPassword: S
                     // 注册必须经过后端：服务端校验验证码（一次性消费）后才允许建号
                     when (val r = ApiClient.register(phone, loginPassword, username, codeInput)) {
                         is ApiResult.Success -> {
+                            // 保存后端会话（token 供积分等鉴权 API 使用）
+                            r.data.getAsJsonObject("data")?.let { ApiClient.saveSession(it) }
                             db.userDao().register(
                                 User(
                                     phone = phone,

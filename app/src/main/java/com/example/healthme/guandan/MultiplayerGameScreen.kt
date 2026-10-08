@@ -1,5 +1,7 @@
 package com.example.healthme.guandan
 
+import android.util.Log
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -34,8 +36,10 @@ import kotlinx.coroutines.launch
 @Composable
 fun MultiplayerGameScreen(
     navController: NavController,
-    @Suppress("UNUSED_PARAMETER") userId: Int,
-    wsManager: GuandanWebSocketManager
+    serverUserId: String,
+    username: String,
+    wsManager: GuandanWebSocketManager,
+    roomId: String = ""
 ) {
     var gameState by remember { mutableStateOf<MultiplayerGameState?>(null) }
     var message by remember { mutableStateOf("等待游戏开始...") }
@@ -50,6 +54,8 @@ fun MultiplayerGameScreen(
     var networkLatency by remember { mutableStateOf(-1L) }
     var isReconnecting by remember { mutableStateOf(false) }
     var showReconnectDialog by remember { mutableStateOf(false) }
+    var reconnectFailed by remember { mutableStateOf(false) }
+    var showExitConfirm by remember { mutableStateOf(false) }
     
     // 聊天相关状态
     var showChat by remember { mutableStateOf(false) }
@@ -91,21 +97,70 @@ fun MultiplayerGameScreen(
 
     // 设置事件监听
     LaunchedEffect(Unit) {
-        // 游戏开始
-        wsManager.on("game_started") { _ ->
-            // 解析游戏状态
+        // 解析服务端对局状态（含自己真实手牌、对手张数、当前回合、桌面牌）
+        fun parseState(data: Any?): MultiplayerGameState? {
+            val jsonStr = when (data) {
+                is org.json.JSONObject -> data.toString()
+                is String -> data
+                null -> return null
+                else -> data.toString()
+            }
+            return try {
+                gson.fromJson(jsonStr, MultiplayerGameState::class.java)
+            } catch (e: Exception) {
+                Log.e("MultiplayerGame", "解析对局状态失败", e)
+                null
+            }
+        }
+
+        // 游戏开始（等待页跳转过来时可能已错过 game_started，靠 game_update 兜底）
+        wsManager.on("game_started") { data ->
             message = "游戏开始！"
+            parseState(data)?.let { gameState = it }
+        }
+
+        // 对局状态更新（服务端权威：手牌/回合/桌面）
+        wsManager.on("game_update") { data ->
+            parseState(data)?.let { newState ->
+                gameState = newState
+                isMyTurn = newState.currentPlayer == "self" && newState.status == "playing"
+            }
         }
 
         // 出牌
-        wsManager.on("cards_played") { _ ->
-            // 更新游戏状态
-            message = "对手出牌了"
+        wsManager.on("cards_played") { data ->
+            try {
+                val jsonStr = when (data) {
+                    is org.json.JSONObject -> data.toString()
+                    is String -> data
+                    else -> null
+                }
+                if (jsonStr != null) {
+                    val obj = org.json.JSONObject(jsonStr)
+                    val nickname = obj.optString("nickname", "对手")
+                    message = "$nickname 出牌"
+                }
+            } catch (e: Exception) {
+                message = "对手出牌了"
+            }
         }
 
         // 不出
-        wsManager.on("player_passed") { _ ->
-            message = "对手不出"
+        wsManager.on("player_passed") { data ->
+            try {
+                val jsonStr = when (data) {
+                    is org.json.JSONObject -> data.toString()
+                    is String -> data
+                    else -> null
+                }
+                if (jsonStr != null) {
+                    val obj = org.json.JSONObject(jsonStr)
+                    val nickname = obj.optString("nickname", "对手")
+                    message = "$nickname 不出"
+                }
+            } catch (e: Exception) {
+                message = "对手不出"
+            }
         }
 
         // 游戏结束
@@ -127,7 +182,7 @@ fun MultiplayerGameScreen(
                         val isWin = result == "self" || result == "team"
                         GameRecordManager.saveGameRecord(
                             context = context,
-                            userId = userId,
+                            userId = serverUserId.toIntOrNull() ?: 0,
                             gameType = "guandan",
                             gameMode = "multiplayer",
                             result = if (isWin) "win" else "lose",
@@ -137,7 +192,7 @@ fun MultiplayerGameScreen(
                         // 如果解析失败，默认保存为失败
                         GameRecordManager.saveGameRecord(
                             context = context,
-                            userId = userId,
+                            userId = serverUserId.toIntOrNull() ?: 0,
                             gameType = "guandan",
                             gameMode = "multiplayer",
                             result = "lose",
@@ -179,6 +234,7 @@ fun MultiplayerGameScreen(
         // 连接丢失
         wsManager.onConnectionLost = {
             isReconnecting = true
+            reconnectFailed = false
             showReconnectDialog = true
             message = "网络连接已断开，正在尝试重连..."
         }
@@ -186,14 +242,16 @@ fun MultiplayerGameScreen(
         // 重连成功
         wsManager.onReconnectSuccess = {
             isReconnecting = false
+            reconnectFailed = false
             showReconnectDialog = false
             message = "网络连接已恢复"
         }
         
-        // 重连失败
+        // 重连失败（自动重连次数达上限）——保持对话框并暴露手动重试入口
         wsManager.onReconnectFailed = {
             isReconnecting = false
-            showReconnectDialog = false
+            reconnectFailed = true
+            showReconnectDialog = true
             message = "重连失败，请检查网络后重试"
         }
         
@@ -208,6 +266,31 @@ fun MultiplayerGameScreen(
         wsManager.onPlayerDisconnected = { position, nickname ->
             message = "$nickname 已断开连接"
         }
+
+        // 标记对局上下文：掉线后本管理器才会触发自动重连（指数退避）
+        if (roomId.isNotBlank() && roomId != "-") {
+            wsManager.setGameContext(roomId, inGame = true)
+        }
+
+        // 建立连接：用与房间页相同的 serverUserId，服务端会按 userId 把新连接接管回原座位，
+        // 并推送 game_update（含自己的真实手牌），从而渲染对局
+        if (!wsManager.isConnected) {
+            wsManager.connect("", serverUserId, username) { ok, err ->
+                if (!ok) message = "连接服务器失败: $err"
+            }
+        }
+    }
+
+    // 离开对局页时彻底断开本管理器，避免僵尸连接后台重连抢回座位
+    DisposableEffect(Unit) {
+        onDispose {
+            wsManager.disconnect()
+        }
+    }
+
+    // 系统返回键：对局中先弹确认，避免误触直接掉线；确认框打开时返回键关闭确认框
+    androidx.activity.compose.BackHandler {
+        showExitConfirm = !showExitConfirm
     }
 
     Scaffold(
@@ -215,10 +298,7 @@ fun MultiplayerGameScreen(
             TopAppBar(
                 title = { Text("蛋游戏 - 多人模式") },
                 navigationIcon = {
-                    IconButton(onClick = {
-                        wsManager.leaveRoom()
-                        navController.popBackStack()
-                    }) {
+                    IconButton(onClick = { showExitConfirm = true }) {
                         Text("←", style = MaterialTheme.typography.headlineMedium)
                     }
                 },
@@ -334,18 +414,89 @@ fun MultiplayerGameScreen(
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Text(
-                            "网络连接已断开",
+                            if (reconnectFailed) "网络连接已断开" else "正在重新连接...",
                             fontSize = 18.sp,
                             fontWeight = FontWeight.Bold
                         )
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            "正在尝试重新连接...",
+                            if (reconnectFailed) "自动重连已停止，请检查网络后手动重试"
+                            else "正在尝试重新连接...",
                             fontSize = 14.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Spacer(Modifier.height(16.dp))
-                        CircularProgressIndicator()
+                        if (reconnectFailed) {
+                            Button(
+                                onClick = {
+                                    reconnectFailed = false
+                                    isReconnecting = true
+                                    wsManager.manualReconnect()
+                                }
+                            ) {
+                                Text("重新连接")
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            TextButton(onClick = {
+                                showReconnectDialog = false
+                                wsManager.leaveRoom()
+                                navController.popBackStack()
+                            }) {
+                                Text("退出房间", color = MaterialTheme.colorScheme.error)
+                            }
+                        } else {
+                            CircularProgressIndicator()
+                        }
+                    }
+                }
+            }
+        }
+
+        // 退出对局确认对话框
+        if (showExitConfirm) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0x80000000)),
+                contentAlignment = Alignment.Center
+            ) {
+                Card(
+                    modifier = Modifier.padding(32.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            "退出对局？",
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "退出后将离开房间，座位由系统托管代打，确定退出吗？",
+                            fontSize = 14.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(20.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            OutlinedButton(onClick = { showExitConfirm = false }) {
+                                Text("继续游戏")
+                            }
+                            Button(
+                                onClick = {
+                                    showExitConfirm = false
+                                    wsManager.leaveRoom()
+                                    navController.popBackStack()
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.error
+                                )
+                            ) {
+                                Text("退出对局")
+                            }
+                        }
                     }
                 }
             }

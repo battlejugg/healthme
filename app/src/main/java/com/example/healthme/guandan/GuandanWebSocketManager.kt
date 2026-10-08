@@ -73,15 +73,16 @@ class GuandanWebSocketManager {
      */
     fun connect(token: String, userId: String, username: String, callback: (Boolean, String?) -> Unit) {
         authToken = token
-        currentUserId = userId
+        // userId 为空时生成稳定匿名 id（与房间页一致），保证游戏页新连接能按 userId 接管回原座位
+        currentUserId = userId.ifBlank { "anon-" + java.util.UUID.randomUUID().toString().take(8) }
         currentUsername = username
 
         var callbackCalled = false
-        
+
         try {
             val serverUrl: String = ServerConfig.getServerUrl()
             Log.d(TAG, "准备连接服务器: $serverUrl")
-            
+
             val opts = IO.Options().apply {
                 reconnection = false
                 reconnectionAttempts = 0
@@ -89,6 +90,7 @@ class GuandanWebSocketManager {
                 transports = arrayOf("polling")
                 forceNew = true
                 path = "/socket.io"
+                auth = mapOf("userId" to currentUserId, "username" to username, "gameType" to "guandan")
             }
 
             Log.d(TAG, "创建 socket 实例...")
@@ -101,6 +103,9 @@ class GuandanWebSocketManager {
                     callbackCalled = true
                     Log.d(TAG, "已连接到服务器")
                     isConnected = true
+                    com.example.healthme.KeepAliveController.acquire(
+                        com.example.healthme.MyApp.context, "guandan"
+                    )
                     // 启动心跳保活
                     startHeartbeat()
                     // 确保回调在主线程执行
@@ -337,6 +342,9 @@ class GuandanWebSocketManager {
     fun disconnect() {
         Log.i(TAG, "主动断开连接，重置重连状态")
         stopHeartbeat()
+        com.example.healthme.KeepAliveController.release(
+            com.example.healthme.MyApp.context, "guandan"
+        )
         socket?.disconnect()
         socket = null
         isConnected = false
@@ -466,8 +474,9 @@ class GuandanWebSocketManager {
             val data = args.firstOrNull()
             currentRoom = parseRoom(data)
             Log.d(TAG, "加入房间成功: ${currentRoom?.id}")
-            // 记录房间上下文
-            currentRoom?.id?.let { setGameContext(it, inGame = false) }
+            // 记录房间上下文；已在对局中（游戏页接管连接时服务端会补发 joined_room）
+            // 则保留 inGame 标记，避免降级导致掉线后不重连
+            currentRoom?.id?.let { setGameContext(it, inGame = wasInGame) }
             listeners["joined_room"]?.forEach { it(data) }
         }
 
@@ -485,6 +494,12 @@ class GuandanWebSocketManager {
             // 标记为游戏中
             currentRoom?.id?.let { setGameContext(it, inGame = true) }
             listeners["game_started"]?.forEach { it(data) }
+        }
+
+        // 对局状态更新（服务端权威：手牌/回合/桌面）
+        socket?.on("game_update") { args ->
+            val data = args.firstOrNull()
+            listeners["game_update"]?.forEach { it(data) }
         }
 
         // 出牌

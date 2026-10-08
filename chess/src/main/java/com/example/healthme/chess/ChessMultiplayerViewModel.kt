@@ -357,6 +357,11 @@ data class ChessWsEventPayload(
 class ChessWebSocketManager {
     companion object {
         private const val TAG = "ChessWebSocket"
+        private const val CONNECTION_NAME = "chess"
+
+        private const val MAX_RECONNECT_ATTEMPTS = 5
+        private const val BASE_RECONNECT_DELAY_MS = 1000L
+        private const val MAX_RECONNECT_DELAY_MS = 10000L
     }
 
     private var webSocket: WebSocket? = null
@@ -367,11 +372,26 @@ class ChessWebSocketManager {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val gson = Gson()
 
+    // 重连所需的连接上下文
+    private var roomId: String = ""
+    private var playerId: String = ""
+    private lateinit var onEvent: (ChessWsEventPayload) -> Unit
+    private var manualClose = false
+    private var reconnectAttempts = 0
+
     @Volatile
     var isConnected = false
         private set
 
     fun connect(roomId: String, playerId: String, onEvent: (ChessWsEventPayload) -> Unit) {
+        this.roomId = roomId
+        this.playerId = playerId
+        this.onEvent = onEvent
+        manualClose = false
+        openSocket()
+    }
+
+    private fun openSocket() {
         // http(s) 服务器地址转换为 ws(s)，路径: /ws/chess/{roomId}?playerId={playerId}
         // 地址由 ServerConfig 统一提供（debug=局域网，release=正式域名），房间状态在单实例内存中，必须固定同一实例
         val wsBase = com.example.healthme.ServerConfig.getPrimaryServerUrl()
@@ -385,6 +405,10 @@ class ChessWebSocketManager {
         webSocket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 isConnected = true
+                reconnectAttempts = 0
+                com.example.healthme.KeepAliveController.acquire(
+                    com.example.healthme.MyApp.context, CONNECTION_NAME
+                )
                 mainHandler.post { onEvent(ChessWsEventPayload(ChessWsEvent.CONNECTED)) }
             }
 
@@ -399,17 +423,46 @@ class ChessWebSocketManager {
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 isConnected = false
+                com.example.healthme.KeepAliveController.release(
+                    com.example.healthme.MyApp.context, CONNECTION_NAME
+                )
                 mainHandler.post { onEvent(ChessWsEventPayload(ChessWsEvent.DISCONNECTED)) }
+                // onClosed 是握手后的干净关闭（服务端主动解散房间等），不重连；异常断开走 onFailure
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 Log.e(TAG, "WebSocket 连接失败", t)
                 isConnected = false
+                com.example.healthme.KeepAliveController.release(
+                    com.example.healthme.MyApp.context, CONNECTION_NAME
+                )
                 mainHandler.post {
                     onEvent(ChessWsEventPayload(ChessWsEvent.ERROR, message = "连接服务器失败: ${t.message}"))
                 }
+                // 进程被冻结/网络抖动导致的失败：指数退避重连，恢复对局
+                if (!manualClose) scheduleReconnect()
             }
         })
+    }
+
+    /**
+     * 断线自动重连：指数退避（1s/2s/4s…封顶 10s），最多 5 次。
+     * 房间状态保存在服务端内存，重连后由后端按 playerId 恢复席位。
+     */
+    private fun scheduleReconnect() {
+        if (manualClose || reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
+            if (reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
+                Log.w(TAG, "重连次数已达上限，放弃重连")
+            }
+            return
+        }
+        val delay = (BASE_RECONNECT_DELAY_MS shl reconnectAttempts)
+            .coerceAtMost(MAX_RECONNECT_DELAY_MS)
+        reconnectAttempts++
+        Log.i(TAG, "第 $reconnectAttempts 次重连将在 ${delay}ms 后发起")
+        mainHandler.postDelayed({
+            if (!manualClose && !isConnected) openSocket()
+        }, delay)
     }
 
     /**
@@ -507,6 +560,8 @@ class ChessWebSocketManager {
     }
 
     fun disconnect() {
+        manualClose = true
+        reconnectAttempts = 0
         webSocket?.close(1000, "leave")
         webSocket = null
         isConnected = false

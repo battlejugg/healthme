@@ -4,7 +4,7 @@ package com.example.healthme
  * 每日健康生活方式评分计算器
  * 
  * 评分规则：
- * 加分项（每日最高可得 50 分）：
+ * 加分项（每日最高可得 51 分）：
  * - 喝水：每杯 +1 分（最高 +8 分，约 2000ml）
  * - 蔬菜：每份 +2 分（最高 +6 分，约 300-500g）
  * - 水果：每份 +2 分（最高 +4 分，约 200-350g）
@@ -14,6 +14,8 @@ package com.example.healthme
  * - 早餐：吃早餐 +2 分
  * - 晒太阳：每 15 分钟 +1 分（最高 +4 分）
  * - 阅读学习：每 30 分钟 +1 分（最高 +4 分）
+ * - 刷牙：每次 +1 分（最高 +2 分，早晚各一次）
+ * - 洗牙：当天洗牙 +5 分（建议每半年一次）
  * 
  * 扣分项（每日最高扣 -30 分）：
  * - 抽烟：每支 -2 分（最高 -10 分）
@@ -53,7 +55,9 @@ object DailyHealthCalculator {
         BonusWeight("睡眠", "次", 3, 3, "7-9小时充足睡眠"),
         BonusWeight("早餐", "次", 2, 2, "按时吃早餐"),
         BonusWeight("晒太阳", "15分钟", 1, 4, "促进维生素D合成"),
-        BonusWeight("阅读", "30分钟", 1, 4, "学习或阅读")
+        BonusWeight("阅读", "30分钟", 1, 4, "学习或阅读"),
+        BonusWeight("刷牙", "次", 1, 2, "早晚各刷一次牙"),
+        BonusWeight("洗牙", "次", 5, 5, "定期洗牙（建议每半年一次）")
     )
 
     val penaltyWeights = listOf(
@@ -130,6 +134,20 @@ object DailyHealthCalculator {
     }
 
     /**
+     * 计算刷牙得分
+     */
+    fun calculateBrushingScore(count: Int): Int {
+        return minOf(count * 1, 2)
+    }
+
+    /**
+     * 计算洗牙得分
+     */
+    fun calculateCleaningScore(done: Boolean): Int {
+        return if (done) 5 else 0
+    }
+
+    /**
      * 计算抽烟扣分
      */
     fun calculateCigaretteScore(count: Int): Int {
@@ -191,6 +209,8 @@ object DailyHealthCalculator {
         val breakfastScore = calculateBreakfastScore(record.breakfastEaten)
         val sunScore = calculateSunScore(record.sunExposureMinutes)
         val readingScore = calculateReadingScore(record.readingMinutes)
+        val brushingScore = calculateBrushingScore(record.teethBrushings)
+        val cleaningScore = calculateCleaningScore(record.dentalCleaning)
 
         val cigaretteScore = calculateCigaretteScore(record.cigarettesSmoked)
         val alcoholScore = calculateAlcoholScore(record.alcoholDrinks)
@@ -201,7 +221,8 @@ object DailyHealthCalculator {
         val sedentaryScore = calculateSedentaryScore(record.sedentaryHours)
 
         val bonusScore = waterScore + vegetableScore + fruitScore + exerciseScore +
-                earlySleepScore + sleepScore + breakfastScore + sunScore + readingScore
+                earlySleepScore + sleepScore + breakfastScore + sunScore + readingScore +
+                brushingScore + cleaningScore
 
         val penaltyScore = cigaretteScore + alcoholScore + sugarScore + friedScore +
                 screenScore + lateNightScore + sedentaryScore
@@ -229,6 +250,8 @@ object DailyHealthCalculator {
             ScoreDetail("早餐", calculateBreakfastScore(record.breakfastEaten), if (record.breakfastEaten) "已吃" else "未吃"),
             ScoreDetail("晒太阳", calculateSunScore(record.sunExposureMinutes), "${record.sunExposureMinutes}分钟"),
             ScoreDetail("阅读", calculateReadingScore(record.readingMinutes), "${record.readingMinutes}分钟"),
+            ScoreDetail("刷牙", calculateBrushingScore(record.teethBrushings), "${record.teethBrushings}次"),
+            ScoreDetail("洗牙", calculateCleaningScore(record.dentalCleaning), if (record.dentalCleaning) "已洗" else "未洗"),
             ScoreDetail("抽烟", calculateCigaretteScore(record.cigarettesSmoked), "${record.cigarettesSmoked}支"),
             ScoreDetail("饮酒", calculateAlcoholScore(record.alcoholDrinks), "${record.alcoholDrinks}杯"),
             ScoreDetail("含糖食品", calculateSugarScore(record.sugarIntake), "${record.sugarIntake}次"),

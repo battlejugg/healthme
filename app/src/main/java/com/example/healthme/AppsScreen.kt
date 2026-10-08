@@ -37,6 +37,7 @@ data class AppItem(
 fun AppsScreen(userId: Int, onNavigate: (String) -> Unit) {
     val healthApps = remember {
         listOf(
+            AppItem("daily_health", "生活方式评分", "每日健康行为量化", Icons.Default.Assessment, Color(0xFF009688), "daily_health/$userId", IconAnimationType.Floating),
             AppItem("steps", "计步器", "记录每日步数", Icons.Default.DirectionsWalk, Color(0xFF4CAF50), "health_steps/$userId", IconAnimationType.Bouncing),
             AppItem("sleep", "睡眠记录", "追踪睡眠质量", Icons.Default.Bedtime, Color(0xFF2196F3), "health_sleep/$userId", IconAnimationType.Floating),
             AppItem("diet", "饮食管理", "健康饮食建议", Icons.Default.Restaurant, Color(0xFFFF9800), "health_diet/$userId", IconAnimationType.Breathing),

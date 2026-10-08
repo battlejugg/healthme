@@ -38,7 +38,18 @@ data class ProfileMenuItem(
 )
 
 @Composable
-fun MyProfileScreen(userId: Int, navController: androidx.navigation.NavController? = null, onNavigateToAnimationTest: (() -> Unit)? = null) {
+fun MyProfileScreen(
+    userId: Int,
+    navController: androidx.navigation.NavController? = null,
+    onNavigateToAnimationTest: (() -> Unit)? = null,
+    onNavigateToPoints: (() -> Unit)? = null,
+    onNavigateToAdmin: (() -> Unit)? = null,
+    onNavigateToMessages: (() -> Unit)? = null,
+    onNavigateToWeeklyReport: (() -> Unit)? = null,
+    onNavigateToCloudSync: (() -> Unit)? = null,
+    onNavigateToAccountSecurity: (() -> Unit)? = null,
+    onLogout: (() -> Unit)? = null
+) {
     val db = AppDatabase.instance
     var user by remember { mutableStateOf<User?>(null) }
     val scope = rememberCoroutineScope()
@@ -69,6 +80,11 @@ fun MyProfileScreen(userId: Int, navController: androidx.navigation.NavControlle
 
     val baseMenuItems = listOf(
         ProfileMenuItem("profile", "个人信息", "查看和编辑个人资料", Icons.Default.Person, null),
+        ProfileMenuItem("points", "我的积分", "积分余额与赠送记录", Icons.Default.Stars, null),
+        ProfileMenuItem("weekly_report", "健康周报", "每周健康数据汇总", Icons.Default.Insights, null),
+        ProfileMenuItem("health_sync", "健康云同步", "备份与恢复健康记录", Icons.Default.CloudSync, null),
+        ProfileMenuItem("account_security", "账号安全", "密码 / 登录设备 / 注销", Icons.Default.Security, null),
+        ProfileMenuItem("messages", "消息通知", "积分到账 / 公告 / 祝福", Icons.Default.Notifications, null),
         ProfileMenuItem("health_data", "健康数据", "步数、睡眠、饮食记录", Icons.Default.Favorite, null),
         ProfileMenuItem("game_records", "游戏记录", "掼蛋、24分游戏战绩", Icons.Default.SportsEsports, null),
         ProfileMenuItem("settings", "设置", "应用设置和偏好", Icons.Default.Settings, null),
@@ -76,12 +92,27 @@ fun MyProfileScreen(userId: Int, navController: androidx.navigation.NavControlle
         ProfileMenuItem("animation_test", "动画效果测试", "查看所有动态图标效果", Icons.Default.AutoAwesome, null)
     )
 
-    val menuItems = if (isAdminMode && BuildConfig.DEBUG_MODE) {
-        baseMenuItems + listOf(
-            ProfileMenuItem("admin_panel", "管理员面板", "数据管理和系统控制", Icons.Default.AdminPanelSettings, null)
-        )
-    } else {
-        baseMenuItems
+    // 后端管理后台入口（依据后端 JWT 的 isAdmin，登录管理员账号后出现）
+    val showServerAdmin = com.example.healthme.auth.TokenStore.hasToken() &&
+        com.example.healthme.auth.TokenStore.isAdmin()
+
+    // 消息未读角标（有后端 token 时拉取；返回本页时 recompose 自动刷新）
+    var unreadCount by remember { mutableStateOf(0) }
+    LaunchedEffect(Unit) {
+        if (com.example.healthme.auth.TokenStore.hasToken()) {
+            val r = MessagesApiClient.fetchUnreadCount()
+            if (r is ApiResult.Success) unreadCount = r.data
+        }
+    }
+
+    val menuItems = buildList {
+        addAll(baseMenuItems)
+        if (showServerAdmin) {
+            add(ProfileMenuItem("server_admin", "管理后台", "用户 / 交费 / 封禁 / 积分管理", Icons.Default.AdminPanelSettings, null))
+        }
+        if (isAdminMode && BuildConfig.DEBUG_MODE) {
+            add(ProfileMenuItem("admin_panel", "管理员面板", "数据管理和系统控制", Icons.Default.AdminPanelSettings, null))
+        }
     }
 
     Scaffold(
@@ -211,10 +242,20 @@ fun MyProfileScreen(userId: Int, navController: androidx.navigation.NavControlle
             // Menu items
             items(menuItems.size) { index ->
                 val item = menuItems[index]
-                ProfileMenuItemRow(item = item, onClick = {
+                ProfileMenuItemRow(
+                    item = item,
+                    badgeCount = if (item.id == "messages") unreadCount else 0,
+                    onClick = {
                     when (item.id) {
                         "profile" -> { showEditProfile = true }
+                        "points" -> onNavigateToPoints?.invoke()
+                        "weekly_report" -> onNavigateToWeeklyReport?.invoke()
+                        "health_sync" -> onNavigateToCloudSync?.invoke()
+                        "account_security" -> onNavigateToAccountSecurity?.invoke()
+                        "messages" -> onNavigateToMessages?.invoke()
+                        "server_admin" -> onNavigateToAdmin?.invoke()
                         "settings" -> navController?.navigate("settings/$userId")
+                        "game_records" -> navController?.navigate("profile_detail/$userId")
                         "animation_test" -> onNavigateToAnimationTest?.invoke()
                         "admin_panel" -> { showAdminPanel = true }
                         "about" -> {
@@ -260,7 +301,16 @@ fun MyProfileScreen(userId: Int, navController: androidx.navigation.NavControlle
             item {
                 Spacer(modifier = Modifier.height(24.dp))
                 Button(
-                    onClick = { /* Handle logout */ },
+                    onClick = {
+                        // 退出登录：先尝试撤销后端会话（失败不阻塞），再清本地 token 回登录页
+                        scope.launch {
+                            if (com.example.healthme.auth.TokenStore.hasToken()) {
+                                runCatching { com.example.healthme.auth.AccountSecurityApiClient.logout() }
+                            }
+                            com.example.healthme.auth.TokenStore.clear()
+                            onLogout?.invoke()
+                        }
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp),
@@ -588,7 +638,11 @@ fun StatCard(title: String, value: String, icon: androidx.compose.ui.graphics.ve
 }
 
 @Composable
-fun ProfileMenuItemRow(item: ProfileMenuItem, onClick: (() -> Unit)? = null) {
+fun ProfileMenuItemRow(
+    item: ProfileMenuItem,
+    badgeCount: Int = 0,
+    onClick: (() -> Unit)? = null
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -623,5 +677,14 @@ fun ProfileMenuItemRow(item: ProfileMenuItem, onClick: (() -> Unit)? = null) {
             size = 20.dp,
             enableBackground = false
         )
+        if (badgeCount > 0) {
+            Spacer(modifier = Modifier.width(8.dp))
+            Badge(
+                containerColor = MaterialTheme.colorScheme.error,
+                contentColor = MaterialTheme.colorScheme.onError
+            ) {
+                Text(if (badgeCount > 99) "99+" else "$badgeCount")
+            }
+        }
     }
 }

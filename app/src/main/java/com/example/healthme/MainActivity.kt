@@ -141,7 +141,13 @@ class MainActivity : ComponentActivity() {
                         "modules/{userId}",
                         arguments = listOf(navArgument("userId") { type = NavType.IntType })
                     ) {
-                        MainPlatformScreen(it.arguments?.getInt("userId") ?: 0)
+                        MainPlatformScreen(
+                            userId = it.arguments?.getInt("userId") ?: 0,
+                            onLogout = {
+                                // 清空回退栈回登录页，返回键不再退回主平台
+                                nav.navigate("login") { popUpTo(0) { inclusive = true } }
+                            }
+                        )
                     }
                     composable(
                         "profile/{userId}",
@@ -256,7 +262,7 @@ class MainActivity : ComponentActivity() {
                         val username = it.arguments?.getString("username") ?: ""
                         val roomId = it.arguments?.getString("roomId") ?: ""
                         val wsManager = remember { com.example.healthme.guandan.GuandanWebSocketManager() }
-                        com.example.healthme.guandan.MultiplayerGameScreen(nav, 0, wsManager)
+                        com.example.healthme.guandan.MultiplayerGameScreen(nav, serverUserId, username, wsManager, roomId)
                     }
                     // 24分游戏路由
                     composable(

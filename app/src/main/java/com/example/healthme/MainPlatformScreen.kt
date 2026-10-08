@@ -13,7 +13,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 
 @Composable
-fun MainPlatformScreen(userId: Int) {
+fun MainPlatformScreen(userId: Int, onLogout: () -> Unit = {}) {
     android.util.Log.d("MainPlatformScreen", "MainPlatformScreen created with userId: $userId")
     val navController = rememberNavController()
     val navItems = listOf(
@@ -58,8 +58,46 @@ fun MainPlatformScreen(userId: Int) {
                     onNavigateToFriendMatch = { navController.navigate("friend_match/$userId") }
                 )
             }
-            composable("profile") { MyProfileScreen(userId) { navController.navigate("animation_test") } }
+            composable("profile") {
+                // features 模块入口门控：未安装时先走 base 的安装引导页
+                val context = androidx.compose.ui.platform.LocalContext.current
+                fun navigateFeatures(route: String) {
+                    if (FeaturesModuleManager.isModuleInstalled(context)) {
+                        navController.navigate(route)
+                    } else {
+                        navController.navigate("features_install?target=$route")
+                    }
+                }
+                MyProfileScreen(
+                    userId,
+                    navController = navController,
+                    onNavigateToAnimationTest = { navController.navigate("animation_test") },
+                    onNavigateToPoints = { navigateFeatures("points") },
+                    onNavigateToAdmin = { navigateFeatures("admin") },
+                    onNavigateToMessages = { navigateFeatures("messages") },
+                    onNavigateToWeeklyReport = { navigateFeatures("weekly_report") },
+                    onNavigateToCloudSync = { navigateFeatures("health_sync") },
+                    onNavigateToAccountSecurity = { navigateFeatures("account_security") },
+                    onLogout = onLogout
+                )
+            }
             composable("animation_test") { AnimationTestScreen { navController.popBackStack() } }
+            composable(
+                "profile_detail/{userId}",
+                arguments = listOf(navArgument("userId") { type = NavType.IntType })
+            ) {
+                ProfileScreen(navController, it.arguments?.getInt("userId") ?: userId)
+            }
+            composable(
+                "settings/{userId}",
+                arguments = listOf(navArgument("userId") { type = NavType.IntType })
+            ) {
+                SettingsScreen(navController, it.arguments?.getInt("userId") ?: 0)
+            }
+            // 聚合功能模块（积分/消息/周报/云同步/账号安全/管理后台）：
+            // features 是动态特性模块，base 不能编译期引用，通过反射注册其导航图
+            // （模块未安装时类不存在，静默跳过；入口在 MyProfileScreen 做安装门控）
+            registerFeaturesNavGraph(navController, userId, onLogout)
 
             // Tag and Friend pages
             composable(
@@ -82,6 +120,12 @@ fun MainPlatformScreen(userId: Int) {
             }
 
             // Health sub-pages
+            composable(
+                "daily_health/{userId}",
+                arguments = listOf(navArgument("userId") { type = NavType.IntType })
+            ) {
+                DailyHealthScreen(it.arguments?.getInt("userId") ?: 0) { navController.popBackStack() }
+            }
             composable(
                 "health_steps/{userId}",
                 arguments = listOf(navArgument("userId") { type = NavType.IntType })
@@ -156,7 +200,13 @@ fun MainPlatformScreen(userId: Int) {
                 )
             ) {
                 val wsManager = remember { com.example.healthme.guandan.GuandanWebSocketManager() }
-                com.example.healthme.guandan.MultiplayerGameScreen(navController, 0, wsManager)
+                com.example.healthme.guandan.MultiplayerGameScreen(
+                    navController,
+                    it.arguments?.getString("serverUserId") ?: "",
+                    it.arguments?.getString("username") ?: "",
+                    wsManager,
+                    it.arguments?.getString("roomId") ?: ""
+                )
             }
             composable(
                 "game24_mode/{userId}",
@@ -226,6 +276,51 @@ fun MainPlatformScreen(userId: Int) {
             }
             // 象棋游戏路由：chess 是动态特性模块，通过反射注册（模块未安装时静默跳过）
             registerChessNavGraph(navController)
+
+            // features 模块安装引导路由（安装界面位于 base 模块）
+            composable(
+                "features_install?target={target}",
+                arguments = listOf(navArgument("target") { type = NavType.StringType; defaultValue = "points" })
+            ) {
+                val target = it.arguments?.getString("target") ?: "points"
+                FeaturesModuleInstallScreen(
+                    onInstalled = {
+                        navController.navigate(target) {
+                            popUpTo("features_install?target=$target") { inclusive = true }
+                        }
+                    },
+                    onBack = { navController.popBackStack() }
+                )
+            }
         }
+    }
+}
+
+/**
+ * 通过反射注册聚合功能动态特性模块（:features）的导航图。
+ *
+ * DFM 架构要求 base 模块（:app）不能编译期引用 feature 模块。
+ * 模块已安装时其类存在于运行时 classpath，反射调用成功；
+ * 模块未安装时类不存在（ClassNotFoundException），静默跳过。
+ */
+fun androidx.navigation.NavGraphBuilder.registerFeaturesNavGraph(
+    nav: NavHostController,
+    userId: Int,
+    onNeedRelogin: () -> Unit
+) {
+    try {
+        val clazz = Class.forName("com.example.healthme.features.FeaturesNavHostKt")
+        val method = clazz.getMethod(
+            "featuresNavGraph",
+            androidx.navigation.NavGraphBuilder::class.java,
+            NavHostController::class.java,
+            Int::class.java,
+            Function0::class.java
+        )
+        method.invoke(null, this, nav, userId, onNeedRelogin)
+    } catch (e: ClassNotFoundException) {
+        // features 模块未安装，静默跳过
+    } catch (e: Exception) {
+        android.util.Log.e("MainPlatformScreen", "注册 features 导航图失败", e)
     }
 }

@@ -169,6 +169,7 @@ data class ServerCard(
             "heart" -> Suit.HEART
             "club" -> Suit.CLUB
             "diamond" -> Suit.DIAMOND
+            "joker" -> Suit.JOKER
             else -> Suit.SPADE
         }
         val cardRank = Rank.fromValue(rank)

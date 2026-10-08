@@ -68,6 +68,8 @@ fun LoginScreen(navController: NavController) {
                     // 登录优先走后端校验；后端不可达或无此账号时回退本地库（兼容历史本地账号/离线）
                     when (val r = ApiClient.login(phone, loginPassword)) {
                         is ApiResult.Success -> {
+                            // 保存后端会话（token 供积分等鉴权 API 使用）
+                            r.data.getAsJsonObject("data")?.let { ApiClient.saveSession(it) }
                             val local = db.userDao().login(phone, loginPassword)
                             if (local != null) {
                                 if (local.isRestricted) {

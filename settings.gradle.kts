@@ -16,3 +16,4 @@ dependencyResolutionManagement {
 rootProject.name = "healthme_native"
 include(":app")
 include(":chess")
+include(":features")

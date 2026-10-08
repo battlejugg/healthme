@@ -98,6 +98,22 @@ object ApiClient {
         }
 
     /**
+     * 登录/注册成功后保存后端会话（token + 后端用户 id + isAdmin）。
+     * 积分等鉴权 API 依赖 TokenStore；响应缺字段时静默跳过（旧版后端兼容）。
+     */
+    fun saveSession(data: JsonObject) {
+        try {
+            val token = data.get("token")?.takeIf { !it.isJsonNull }?.asString ?: return
+            val user = data.getAsJsonObject("user") ?: return
+            val userId = user.get("id")?.asInt ?: 0
+            val isAdmin = user.get("isAdmin")?.let { !it.isJsonNull && it.asBoolean } ?: false
+            com.example.healthme.auth.TokenStore.save(token, userId, isAdmin)
+        } catch (e: Exception) {
+            android.util.Log.w("ApiClient", "保存会话失败", e)
+        }
+    }
+
+    /**
      * 获取图形人机验证码（Phase 2）
      * @return data.captchaId 与 data.pngBase64（data:image/png;base64,...）
      */
@@ -125,9 +141,16 @@ object ApiClient {
     suspend fun register(phone: String, password: String, nickname: String, code: String): ApiResult<JsonObject> =
         post("register", mapOf("phone" to phone, "password" to password, "nickname" to nickname, "code" to code))
 
-    /** 登录 */
+    /** 登录（deviceName 供后端账号安全中心展示登录设备） */
     suspend fun login(phone: String, password: String): ApiResult<JsonObject> =
-        post("login", mapOf("phone" to phone, "password" to password))
+        post(
+            "login",
+            mapOf(
+                "phone" to phone,
+                "password" to password,
+                "deviceName" to "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}".take(60)
+            )
+        )
 
     /** 找回密码（服务端校验验证码并重置） */
     suspend fun resetPassword(phone: String, code: String, newPassword: String): ApiResult<JsonObject> =

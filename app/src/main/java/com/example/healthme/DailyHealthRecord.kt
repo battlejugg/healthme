@@ -23,6 +23,8 @@ data class DailyHealthRecord(
     val breakfastEaten: Boolean = false,      // 是否吃早餐
     val sunExposureMinutes: Int = 0, // 晒太阳时长（分钟）
     val readingMinutes: Int = 0,     // 阅读/学习时长（分钟）
+    val teethBrushings: Int = 0,     // 刷牙次数（早晚各一次）
+    val dentalCleaning: Boolean = false, // 当天是否洗牙
 
     // 扣分项
     val cigarettesSmoked: Int = 0,   // 抽烟支数

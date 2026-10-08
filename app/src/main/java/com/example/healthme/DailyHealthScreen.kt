@@ -37,6 +37,8 @@ fun DailyHealthScreen(userId: Int, onBack: () -> Unit) {
                 breakfastEaten = false,
                 sunExposureMinutes = 0,
                 readingMinutes = 0,
+                teethBrushings = 0,
+                dentalCleaning = false,
                 cigarettesSmoked = 0,
                 alcoholDrinks = 0,
                 sugarIntake = 0,
@@ -188,6 +190,27 @@ fun DailyHealthScreen(userId: Int, onBack: () -> Unit) {
                 )
             }
 
+            // 刷牙
+            item {
+                HealthItemCard(
+                    title = "刷牙",
+                    description = "每次 +1 分（最高 +2 分，早晚各一次）",
+                    value = record.teethBrushings,
+                    unit = "次",
+                    onValueChange = { record = record.copy(teethBrushings = it) }
+                )
+            }
+
+            // 洗牙
+            item {
+                BooleanHealthItemCard(
+                    title = "洗牙",
+                    description = "当天洗牙 +5 分（建议每半年一次）",
+                    value = record.dentalCleaning,
+                    onValueChange = { record = record.copy(dentalCleaning = it) }
+                )
+            }
+
             // 扣分项标题
             item {
                 Spacer(Modifier.height(16.dp))
@@ -279,16 +302,20 @@ fun DailyHealthScreen(userId: Int, onBack: () -> Unit) {
             // 计算按钮
             item {
                 Spacer(Modifier.height(16.dp))
+                val computed = DailyHealthCalculator.calculateTotalScore(record)
                 Button(
                     onClick = {
                         scope.launch {
-                            val calculated = DailyHealthCalculator.calculateTotalScore(record)
-                            calculatedRecord = calculated
-                            db.dailyHealthDao().insertRecord(calculated)
+                            calculatedRecord = computed
+                            db.dailyHealthDao().insertRecord(computed)
+                            // 保存即推：已登录时静默备份到云端，失败不打扰（云同步页可手动全量兜底）
+                            if (com.example.healthme.auth.TokenStore.hasToken()) {
+                                runCatching { HealthSyncApiClient.pushRecord(computed) }
+                            }
                         }
                     },
                     modifier = Modifier.fillMaxWidth(),
-                    enabled = calculatedRecord == null || calculatedRecord?.totalScore != record.totalScore
+                    enabled = calculatedRecord != computed
                 ) {
                     Text("计算并保存")
                 }

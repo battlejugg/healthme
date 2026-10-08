@@ -143,7 +143,13 @@ fun MultiplayerRoomScreen(
                     else -> data?.toString() ?: "{}"
                 }
                 val room = gson.fromJson(jsonString, MultiplayerRoom::class.java)
-                navController.navigate("guandan_multiplayer_game/$serverUserId/$token/$username/${room?.id}")
+                // 路径参数不能为空段（如未登录时 token 为空串），用占位符 "-" 代替；
+                // socket.io 回调在轮询线程，navigate 必须切回主线程
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    // 断开房间页连接，避免僵尸管理器在对局页后台重连抢回座位
+                    wsManager.disconnect()
+                    navController.navigate("guandan_multiplayer_game/${android.net.Uri.encode(serverUserId.ifBlank { "-" })}/${android.net.Uri.encode(token.ifBlank { "-" })}/${android.net.Uri.encode(username.ifBlank { "-" })}/${room?.id ?: "-"}")
+                }
             } catch (e: Exception) {
                 Log.e("MultiplayerRoom", "跳转游戏界面失败", e)
             }
@@ -385,10 +391,12 @@ fun MultiplayerRoomWaitScreen(
         wsManager.on("room_update") { data ->
             Log.d("RoomWait", "房间更新: $data")
             try {
+                // socket.io 客户端传入的是 org.json.JSONObject（非 gson 类型），
+                // 统一走 toString() 转 JSON 字符串再解析
                 val jsonStr = when (data) {
-                    is com.google.gson.JsonObject -> data.toString()
                     is String -> data
-                    else -> return@on
+                    null -> return@on
+                    else -> data.toString()
                 }
                 val updatedRoom = gson.fromJson(jsonStr, MultiplayerRoom::class.java)
                 currentRoom = updatedRoom
@@ -401,15 +409,21 @@ fun MultiplayerRoomWaitScreen(
             Log.d("RoomWait", "游戏开始: $data")
             try {
                 val jsonStr = when (data) {
-                    is com.google.gson.JsonObject -> data.toString()
                     is String -> data
-                    else -> return@on
+                    null -> return@on
+                    else -> data.toString()
                 }
                 val updatedRoom = gson.fromJson(jsonStr, MultiplayerRoom::class.java)
-                // 昵称/token 可能含 % ? # / 等字符，路由参数必须编码否则导航崩溃
-                navController.navigate(
-                    "guandan_multiplayer_game/${android.net.Uri.encode(serverUserId)}/${android.net.Uri.encode(wsManager.authToken)}/${android.net.Uri.encode(wsManager.currentUsername)}/${updatedRoom?.id}"
-                )
+                // 昵称/token 可能含 % ? # / 等字符，路由参数必须编码否则导航崩溃；
+                // 空段（如未登录时 token 为空串）会导致路由匹配失败，用占位符 "-" 代替；
+                // socket.io 回调在轮询线程，navigate 必须切回主线程
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    // 断开房间页连接，避免僵尸管理器在对局页后台重连抢回座位
+                    wsManager.disconnect()
+                    navController.navigate(
+                        "guandan_multiplayer_game/${android.net.Uri.encode(serverUserId.ifBlank { "-" })}/${android.net.Uri.encode((wsManager.authToken ?: "").ifBlank { "-" })}/${android.net.Uri.encode((wsManager.currentUsername ?: "").ifBlank { "-" })}/${updatedRoom?.id ?: "-"}"
+                    )
+                }
             } catch (e: Exception) {
                 Log.e("RoomWait", "跳转游戏界面失败", e)
             }
@@ -418,8 +432,8 @@ fun MultiplayerRoomWaitScreen(
         wsManager.on("error") { data ->
             try {
                 val jsonStr = when (data) {
-                    is com.google.gson.JsonObject -> data.toString()
                     is String -> data
+                    null -> return@on
                     else -> data.toString()
                 }
                 val json = com.google.gson.JsonParser.parseString(jsonStr).asJsonObject

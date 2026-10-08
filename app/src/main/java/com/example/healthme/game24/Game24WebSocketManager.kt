@@ -80,6 +80,9 @@ class Game24WebSocketManager {
             socket?.on(Socket.EVENT_CONNECT) {
                 Log.d(TAG, "已连接到服务器")
                 _isConnected.value = true
+                com.example.healthme.KeepAliveController.acquire(
+                    com.example.healthme.MyApp.context, "game24"
+                )
                 onConnectionSuccess?.invoke()
                 
                 // 如果是重连，发送重连请求
@@ -268,6 +271,9 @@ class Game24WebSocketManager {
 
     fun disconnect() {
         stopHeartbeat()
+        com.example.healthme.KeepAliveController.release(
+            com.example.healthme.MyApp.context, "game24"
+        )
         resetReconnectState()
         socket?.disconnect()
         socket?.off()

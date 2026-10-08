@@ -2,13 +2,24 @@ package com.example.healthme
 
 import android.app.Application
 import android.content.Context
+import android.content.ComponentCallbacks2
+import coil.ImageLoader
+import coil.ImageLoaderFactory
 import com.example.healthme.auth.AdminAuthMiddleware
 import com.google.android.play.core.splitcompat.SplitCompatApplication
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
-class MyApp : SplitCompatApplication() {
+class MyApp : SplitCompatApplication(), ImageLoaderFactory {
+
+    // 全局唯一的 Coil ImageLoader，便于 onTrimMemory 时统一清理内存缓存
+    private val appImageLoader: ImageLoader by lazy {
+        ImageLoader.Builder(this).build()
+    }
+
+    override fun newImageLoader(): ImageLoader = appImageLoader
+
     companion object {
         lateinit var context: Context
         private var testUsersInitialized = false
@@ -25,8 +36,36 @@ class MyApp : SplitCompatApplication() {
         
         // 初始化管理员鉴权中间件
         AdminAuthMiddleware.initialize(context)
+        // 初始化后端 token 存储
+        com.example.healthme.auth.TokenStore.initialize(context)
         
         scheduleTestUserInsertion()
+    }
+
+    /**
+     * 内存紧张时主动释放可重建资源，降低 RSS——
+     * LMKD 在同优先级层内按内存占用排序，占用大的先被杀。
+     * 注意：联机对局进行中（KeepAlive 有活跃连接）时不清图片缓存，
+     * 避免对局界面闪烁；TRIM_MEMORY_COMPLETE 属于极端情况，照常收缩。
+     */
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        when {
+            level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE -> {
+                appImageLoader.memoryCache?.clear()
+                android.util.Log.d("MyApp", "onTrimMemory COMPLETE：已清空图片内存缓存")
+            }
+            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> {
+                appImageLoader.memoryCache?.clear()
+                android.util.Log.d("MyApp", "onTrimMemory RUNNING_CRITICAL：已清理图片内存缓存")
+            }
+            level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> {
+                if (KeepAliveController.hasActiveConnections().not()) {
+                    appImageLoader.memoryCache?.clear()
+                    android.util.Log.d("MyApp", "界面隐藏且无对局：已清理图片内存缓存")
+                }
+            }
+        }
     }
 
     private fun scheduleTestUserInsertion() {
