@@ -24,10 +24,35 @@ services:
       WS_PORT: "9091"
       WS_HOST: ws            # 本服务在 compose 网络内的名字（隧道连接目标）
       WS_BIND_HOST: 0.0.0.0  # 容器内必须全网卡绑定，http 容器才能经网络访问
+      DB_PATH: /app/data/healthme.db  # 象棋房间快照持久化 + jti 吊销检查需共享主库
+    volumes:
+      - healthme-data:/app/data
     restart: unless-stopped
     networks: [backend]
     healthcheck:
       test: ["CMD", "node", "-e", "require('net').connect(9091,'127.0.0.1').on('connect',()=>process.exit(0)).on('error',()=>process.exit(1)).setTimeout(3000,()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  socketio:
+    build: .
+    image: healthme-backend:latest
+    command: ["node", "src/socketio-server.js"]
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      SOCKETIO_PORT: "9092"
+      SOCKETIO_BIND_HOST: 0.0.0.0  # 容器内必须全网卡绑定，http 容器才能经网络访问
+      DB_PATH: /app/data/healthme.db  # jti 吊销检查需共享主库，否则查空库 fail-open 放行被踢会话
+    volumes:
+      - healthme-data:/app/data
+    restart: unless-stopped
+    networks: [backend]
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('net').connect(9092,'127.0.0.1').on('connect',()=>process.exit(0)).on('error',()=>process.exit(1)).setTimeout(3000,()=>process.exit(1))"]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -46,6 +71,7 @@ services:
       DB_INIT: "1"           # 仅 http 服务负责首启初始化数据库
       WS_PORT: "9091"
       WS_HOST: ws            # docker DNS 解析到 ws 服务
+      SOCKETIO_HOST: socketio  # docker DNS 解析到 socketio 服务
       HTTP_WORKERS: ${HTTP_WORKERS:-4}
       JWT_SECRET: ${JWT_SECRET:?必须在 .env 中设置}
     volumes:
@@ -53,6 +79,8 @@ services:
     expose: ["9090"]
     depends_on:
       ws:
+        condition: service_healthy
+      socketio:
         condition: service_healthy
     restart: unless-stopped
     networks: [backend]

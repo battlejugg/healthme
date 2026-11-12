@@ -13,6 +13,12 @@ require('dotenv').config();
 
 const { handleChessConnection } = require('./websocket/chessHandler');
 
+// 进程启动即初始化数据库连接池：wsTicketService/sessionService 直接使用 getDb()，
+// 而 pool 是懒初始化的——若不在此显式初始化，冷启动窗口内首个 ?ticket= 象棋连接
+// 会拿到 null 抛 TypeError，经 fire-and-forget 的 handleChessConnection 成为
+// unhandledRejection 崩掉进程（与 socketio-server.js 同类问题，同法修复）
+require('./database/pool').initDatabase();
+
 const WS_PORT = Number(process.env.WS_PORT || 9091);
 const WS_HOST = process.env.WS_HOST || '127.0.0.1';
 // 绑定地址与连接地址分离：容器部署时 ws 服务需 bind 0.0.0.0 才能被 http 容器
@@ -26,10 +32,19 @@ const server = http.createServer((req, res) => {
   res.end(JSON.stringify({ success: false, message: 'WS-only endpoint' }));
 });
 
-const wss = new WebSocket.Server({ noServer: true });
+// maxPayload 默认 100MiB，单帧即可打爆内存；64KB 足够象棋协议消息
+const wss = new WebSocket.Server({ noServer: true, maxPayload: 64 * 1024 });
 
 server.on('upgrade', (req, socket, head) => {
-  const url = new URL(req.url, `http://${req.headers.host}`);
+  // 畸形 URL（恶意/异常请求行）会让 new URL 抛 TypeError，未捕获会崩掉整个 WS 进程
+  let url;
+  try {
+    url = new URL(req.url, `http://${req.headers.host}`);
+  } catch (err) {
+    socket.write('HTTP/1.1 400 Bad Request\r\n\r\n');
+    socket.destroy();
+    return;
+  }
   const pathParts = url.pathname.split('/'); // /ws/chess/roomId -> ['', 'ws', 'chess', 'roomId']
   const gameType = pathParts[2];
 

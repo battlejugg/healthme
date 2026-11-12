@@ -17,16 +17,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
-import com.example.healthme.BuildConfig
-import com.example.healthme.auth.AdminAuthMiddleware
-import com.example.healthme.auth.AdminForgotPasswordScreen
-import com.example.healthme.auth.AdminLoginDialog
-import com.example.healthme.auth.AdminRegisterScreen
 import kotlinx.coroutines.launch
 
 data class ProfileMenuItem(
@@ -53,29 +47,12 @@ fun MyProfileScreen(
     val db = AppDatabase.instance
     var user by remember { mutableStateOf<User?>(null) }
     val scope = rememberCoroutineScope()
-    val context = LocalContext.current
-    var showAdminPanel by remember { mutableStateOf(false) }
-    var showForgotPassword by remember { mutableStateOf(false) }
-    var showRegisterAdmin by remember { mutableStateOf(false) }
     var showEditProfile by remember { mutableStateOf(false) }
 
     LaunchedEffect(userId) {
         scope.launch {
             user = db.userDao().getUserById(userId)
         }
-    }
-
-    // Admin mode state (only available in debug builds)
-    var isAdminMode by remember { mutableStateOf(AdminAuthMiddleware.isAuthenticated()) }
-    var showAdminLogin by remember { mutableStateOf(false) }
-
-    fun setAdminMode(enabled: Boolean) {
-        if (enabled) {
-            AdminAuthMiddleware.login(context, "admin", "admin123")
-        } else {
-            AdminAuthMiddleware.logout(context)
-        }
-        isAdminMode = AdminAuthMiddleware.isAuthenticated()
     }
 
     val baseMenuItems = listOf(
@@ -109,9 +86,6 @@ fun MyProfileScreen(
         addAll(baseMenuItems)
         if (showServerAdmin) {
             add(ProfileMenuItem("server_admin", "管理后台", "用户 / 交费 / 封禁 / 积分管理", Icons.Default.AdminPanelSettings, null))
-        }
-        if (isAdminMode && BuildConfig.DEBUG_MODE) {
-            add(ProfileMenuItem("admin_panel", "管理员面板", "数据管理和系统控制", Icons.Default.AdminPanelSettings, null))
         }
     }
 
@@ -257,43 +231,10 @@ fun MyProfileScreen(
                         "settings" -> navController?.navigate("settings/$userId")
                         "game_records" -> navController?.navigate("profile_detail/$userId")
                         "animation_test" -> onNavigateToAnimationTest?.invoke()
-                        "admin_panel" -> { showAdminPanel = true }
-                        "about" -> {
-                            android.util.Log.d("MyProfileScreen", "About clicked, DEBUG_MODE=${BuildConfig.DEBUG_MODE}")
-                            // Only trigger admin login in debug mode
-                            if (BuildConfig.DEBUG_MODE == true) {
-                                android.util.Log.d("MyProfileScreen", "Showing admin login dialog")
-                                showAdminLogin = true
-                            }
-                        }
                     }
                 })
                 if (index < menuItems.size - 1) {
                     Divider(modifier = Modifier.padding(horizontal = 16.dp))
-                }
-            }
-
-            // Admin logout (only visible in admin mode + debug mode)
-            if (isAdminMode && BuildConfig.DEBUG_MODE) {
-                item {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedButton(
-                        onClick = { setAdminMode(false) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        AnimatedIcon(
-                            icon = Icons.Default.LockOpen,
-                            color = MaterialTheme.colorScheme.error,
-                            animationType = IconAnimationType.Breathing,
-                            size = 20.dp,
-                            enableBackground = false
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("退出管理员模式", fontSize = 16.sp, color = MaterialTheme.colorScheme.error)
-                    }
                 }
             }
 
@@ -346,60 +287,6 @@ fun MyProfileScreen(
                     showEditProfile = false
                 }
             }
-        )
-    }
-
-    // Admin login dialog
-    if (showAdminLogin) {
-        AdminLoginDialog(
-            onDismiss = { showAdminLogin = false },
-            onLoginSuccess = {
-                showAdminLogin = false
-                isAdminMode = true
-            },
-            onForgotPassword = {
-                showAdminLogin = false
-                showForgotPassword = true
-            },
-            onRegisterNewAdmin = {
-                showAdminLogin = false
-                showRegisterAdmin = true
-            }
-        )
-    }
-
-    // Forgot password screen
-    if (showForgotPassword) {
-        AdminForgotPasswordScreen(
-            onBack = {
-                showForgotPassword = false
-                showAdminLogin = true
-            },
-            onPasswordReset = {
-                showForgotPassword = false
-                showAdminLogin = true
-            }
-        )
-    }
-
-    // Register new admin screen
-    if (showRegisterAdmin) {
-        AdminRegisterScreen(
-            onBack = {
-                showRegisterAdmin = false
-                showAdminLogin = true
-            },
-            onRegisterSuccess = {
-                showRegisterAdmin = false
-                showAdminLogin = true
-            }
-        )
-    }
-
-    // Admin panel screen
-    if (showAdminPanel) {
-        AdminPanelScreen(
-            onBack = { showAdminPanel = false }
         )
     }
 }

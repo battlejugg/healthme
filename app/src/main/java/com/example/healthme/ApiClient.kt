@@ -155,4 +155,36 @@ object ApiClient {
     /** 找回密码（服务端校验验证码并重置） */
     suspend fun resetPassword(phone: String, code: String, newPassword: String): ApiResult<JsonObject> =
         post("reset-password", mapOf("phone" to phone, "code" to code, "newPassword" to newPassword))
+
+    /**
+     * 获取一次性 WS ticket（30s 有效、单次消费），用于 Socket.IO / WebSocket 建连携带凭证，
+     * 避免长效 JWT 进入 URL/服务端日志。未登录直接 Rejected，作为各实时连接点的统一登录闸门。
+     */
+    suspend fun fetchWsTicket(): ApiResult<String> {
+        val token = com.example.healthme.auth.TokenStore.getToken()
+        if (token.isEmpty()) return ApiResult.Rejected("请先登录")
+        return withContext(Dispatchers.IO) {
+            try {
+                val request = Request.Builder()
+                    .url(authUrl("ws-ticket"))
+                    .withSecurityHeaders()
+                    .header("Authorization", "Bearer $token")
+                    .post("{}".toRequestBody(jsonMediaType))
+                    .build()
+                when (val r = client.newCall(request).execute().use { it.toApiResult() }) {
+                    is ApiResult.Success -> {
+                        val tk = r.data.getAsJsonObject("data")?.get("ticket")
+                            ?.takeIf { !it.isJsonNull }?.asString
+                        if (tk.isNullOrEmpty()) ApiResult.Rejected("未返回有效的连接凭证")
+                        else ApiResult.Success(tk)
+                    }
+                    is ApiResult.Rejected -> r
+                    ApiResult.Unreachable -> ApiResult.Unreachable
+                }
+            } catch (e: Exception) {
+                android.util.Log.w("ApiClient", "ws-ticket 获取不可达", e)
+                ApiResult.Unreachable
+            }
+        }
+    }
 }

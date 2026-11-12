@@ -125,16 +125,14 @@ class MainActivity : ComponentActivity() {
                     composable("login") { LoginScreen(nav) }
                     composable("recover") { RecoverPasswordScreen(nav) }
                     composable(
-                        "register/{phone}/{loginPassword}",
+                        "register/{phone}",
                         arguments = listOf(
-                            navArgument("phone") { type = NavType.StringType },
-                            navArgument("loginPassword") { type = NavType.StringType }
+                            navArgument("phone") { type = NavType.StringType }
                         )
                     ) {
                         RegisterScreen(
                             nav,
-                            it.arguments?.getString("phone") ?: "",
-                            it.arguments?.getString("loginPassword") ?: ""
+                            it.arguments?.getString("phone") ?: ""
                         )
                     }
                     composable(

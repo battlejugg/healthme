@@ -1,11 +1,13 @@
 const express = require('express');
 const { body, query, param, validationResult } = require('express-validator');
 const { pool, getDb } = require('../database/pool');
+const { localTodayStr, toLocalDateStr, LOCAL_DAY_START_SQL } = require('../utils/localDate');
 const { authenticateToken, requireAdmin } = require('../middleware/auth');
 const cfg = require('../config/pointsConfig');
 const {
   ensureTables,
   computePointsSync,
+  computePointsBatchSync,
   computePoints,
   sumGiftOutToday,
 } = require('../services/pointsService');
@@ -110,10 +112,13 @@ router.get('/friends', async (req, res) => {
        ORDER BY f.createdAt DESC`,
       [userId]
     );
-    // 附各好友剩余可收额度（好友满额时 UI 可置灰）
-    for (const f of friends) {
-      const p = await computePoints(f.id);
-      f.receivable = Math.max(0, cfg.POINTS_CAP - Math.min(p.earned + p.netGift, cfg.POINTS_CAP));
+    // 附各好友剩余可收额度（好友满额时 UI 可置灰）；批量计算消除 N+1
+    if (friends.length > 0) {
+      const totals = computePointsBatchSync(getDb(), friends.map((f) => f.id));
+      for (const f of friends) {
+        const p = totals.get(f.id) || { earned: 0, netGift: 0 };
+        f.receivable = Math.max(0, cfg.POINTS_CAP - Math.min(p.earned + p.netGift, cfg.POINTS_CAP));
+      }
     }
     ok(res, friends);
   } catch (error) {
@@ -132,20 +137,16 @@ router.get('/search', [
     const { keyword } = req.query;
     // 管理员（代录交费场景）额外返回手机号，便于确认身份
     const isAdmin = req.user.isAdmin === true;
+    // 手机号仅精确匹配，避免 LIKE 模糊搜索被用于枚举探测
     const [users] = await pool.query(
       `SELECT u.id, u.nickname, u.avatarUrl,
+              ${isAdmin ? 'u.phone,' : ''}
               EXISTS(SELECT 1 FROM friends f WHERE f.userId = ? AND f.friendId = u.id AND f.status = 1) AS isFriend
        FROM users u
-       WHERE u.id != ? AND (u.nickname LIKE ? OR u.phone LIKE ?)
+       WHERE u.id != ? AND (u.nickname LIKE ? OR u.phone = ?)
        LIMIT 20`,
-      [userId, userId, `%${keyword}%`, `%${keyword}%`]
+      [userId, userId, `%${keyword}%`, keyword]
     );
-    if (isAdmin) {
-      for (const u of users) {
-        const [rows] = await pool.query('SELECT phone FROM users WHERE id = ?', [u.id]);
-        u.phone = rows[0] ? rows[0].phone : '';
-      }
-    }
     ok(res, users);
   } catch (error) {
     console.error('搜索用户失败:', error);
@@ -171,13 +172,14 @@ router.post('/gift', [
     }
 
     const db = getDb();
-    const result = db.transaction(() => {
+    // BEGIN IMMEDIATE：多 cluster worker 下先拿写锁再读余额，防"读余额→插流水"竞态超扣
+    const giftTx = db.transaction(() => {
       const target = db.prepare('SELECT id FROM users WHERE id = ?').get(toUserId);
       if (!target) return { ok: false, message: '接收用户不存在' };
 
-      // 每日送出限额（UTC 日界，与 datetime('now') 一致）
+      // 每日送出限额：按东八区日界（本地午夜对应的 UTC 值），createdAt 为 UTC DATETIME
       const today = db.prepare(
-        "SELECT COALESCE(SUM(amount), 0) AS s FROM points_ledger WHERE fromUserId = ? AND createdAt >= datetime('now', 'start of day')"
+        `SELECT COALESCE(SUM(amount), 0) AS s FROM points_ledger WHERE fromUserId = ? AND createdAt >= ${LOCAL_DAY_START_SQL}`
       ).get(fromUserId);
       if (Number(today.s) + amount > cfg.POINTS_GIFT_DAILY_MAX) {
         return { ok: false, message: `超出每日赠送上限（${cfg.POINTS_GIFT_DAILY_MAX} 分/天）` };
@@ -212,7 +214,8 @@ router.post('/gift', [
         dedupeKey: `gift:${ledgerId}`,
       });
       return { ok: true };
-    })();
+    });
+    const result = giftTx.immediate();
 
     if (!result.ok) {
       return res.status(400).json({ success: false, message: result.message });
@@ -244,11 +247,11 @@ router.post('/payments', requireAdmin, [
     if (users.length === 0) {
       return res.status(404).json({ success: false, message: '用户不存在' });
     }
-    const today = new Date().toISOString().slice(0, 10);
+    const today = localTodayStr();
     if (paidAt > today) {
       return res.status(400).json({ success: false, message: '交费日期不能晚于今天' });
     }
-    const regDate = String(users[0].createdAt).slice(0, 10);
+    const regDate = toLocalDateStr(users[0].createdAt);
     if (paidAt < regDate) {
       return res.status(400).json({ success: false, message: `交费日期不能早于注册日期（${regDate}）` });
     }

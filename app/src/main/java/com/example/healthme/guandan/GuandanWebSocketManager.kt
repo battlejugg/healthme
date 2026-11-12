@@ -8,6 +8,10 @@ import com.google.gson.JsonParser
 import io.socket.client.IO
 import io.socket.client.Socket
 import io.socket.emitter.Emitter
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 /**
@@ -71,12 +75,36 @@ class GuandanWebSocketManager {
     /**
      * 连接到服务器
      */
+    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+
     fun connect(token: String, userId: String, username: String, callback: (Boolean, String?) -> Unit) {
         authToken = token
-        // userId 为空时生成稳定匿名 id（与房间页一致），保证游戏页新连接能按 userId 接管回原座位
-        currentUserId = userId.ifBlank { "anon-" + java.util.UUID.randomUUID().toString().take(8) }
+        // 后端握手强制凭证校验，且要求 auth.userId 与凭证内用户 id 一致：
+        // 身份统一取登录态里的后端用户 id（路由参数是本地 id，不可用于握手），未登录直接拒绝
+        val serverUid = com.example.healthme.auth.TokenStore.getServerUserId()
+        if (serverUid <= 0) {
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                callback(false, "请先登录后再进入联机对局")
+            }
+            return
+        }
+        currentUserId = serverUid.toString()
         currentUsername = username
 
+        // 每次建连前换取一次性 ticket（30s 有效、单次消费；重连同样重新取票），
+        // JWT 不再进入 Socket.IO 握手与任何日志
+        scope.launch {
+            when (val r = com.example.healthme.ApiClient.fetchWsTicket()) {
+                is com.example.healthme.ApiResult.Success -> openSocket(r.data, username, callback)
+                is com.example.healthme.ApiResult.Rejected ->
+                    android.os.Handler(android.os.Looper.getMainLooper()).post { callback(false, r.message) }
+                com.example.healthme.ApiResult.Unreachable ->
+                    android.os.Handler(android.os.Looper.getMainLooper()).post { callback(false, "无法获取连接凭证，请检查网络") }
+            }
+        }
+    }
+
+    private fun openSocket(ticket: String, username: String, callback: (Boolean, String?) -> Unit) {
         var callbackCalled = false
 
         try {
@@ -87,10 +115,16 @@ class GuandanWebSocketManager {
                 reconnection = false
                 reconnectionAttempts = 0
                 timeout = 10000
-                transports = arrayOf("polling")
+                // polling 起步，握手成功后由 Socket.IO 自动升级到 WebSocket
+                transports = arrayOf("polling", "websocket")
                 forceNew = true
                 path = "/socket.io"
-                auth = mapOf("userId" to currentUserId, "username" to username, "gameType" to "guandan")
+                auth = mapOf(
+                    "ticket" to ticket,
+                    "userId" to (currentUserId ?: ""),
+                    "username" to username,
+                    "gameType" to "guandan"
+                )
             }
 
             Log.d(TAG, "创建 socket 实例...")
@@ -221,13 +255,6 @@ class GuandanWebSocketManager {
      * 执行重连连接
      */
     private fun performReconnect() {
-        val token = authToken ?: run {
-            Log.e(TAG, "重连失败: authToken 为空")
-            isReconnecting = false
-            onReconnectFailed?.invoke()
-            return
-        }
-
         val userId = currentUserId ?: run {
             Log.e(TAG, "重连失败: userId 为空")
             isReconnecting = false
@@ -242,9 +269,10 @@ class GuandanWebSocketManager {
             return
         }
 
-        Log.i(TAG, "使用原有凭证重连: userId=$userId, username=$username")
+        Log.i(TAG, "重新取票重连: userId=$userId, username=$username")
 
-        connect(token, userId, username) { success, error ->
+        // connect 内部每次都会换取新 ticket（旧票已消费/过期）
+        connect(authToken ?: "", userId, username) { success, error ->
             if (success) {
                 Log.i(TAG, "重连成功，尝试恢复游戏状态")
                 isReconnecting = false

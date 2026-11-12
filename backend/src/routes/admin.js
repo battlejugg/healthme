@@ -3,7 +3,7 @@ const { body, query, param, validationResult } = require('express-validator');
 const { pool, getDb } = require('../database/pool');
 const { authenticateToken, requireAdmin } = require('../middleware/auth');
 const cfg = require('../config/pointsConfig');
-const { ensureTables, computePointsSync, computePoints } = require('../services/pointsService');
+const { ensureTables, computePointsSync, computePointsBatchSync, computePoints } = require('../services/pointsService');
 const messageService = require('../services/messageService');
 const {
   listBans,
@@ -67,8 +67,10 @@ router.get('/users', [
        ORDER BY u.id DESC LIMIT ? OFFSET ?`,
       [...params, pageSize, (page - 1) * pageSize]
     );
+    // 批量聚合计算积分（4 条查询），消除逐行 computePointsSync 的 N+1
     const db = getDb();
-    const list = rows.map((r) => ({ ...r, balance: computePointsSync(db, r.id).balance }));
+    const balances = computePointsBatchSync(db, rows.map((r) => r.id));
+    const list = rows.map((r) => ({ ...r, balance: (balances.get(r.id) || { balance: 0 }).balance }));
     ok(res, { list, total: Number(total), page, pageSize });
   } catch (error) {
     console.error('管理员获取用户列表失败:', error);
@@ -245,7 +247,8 @@ router.post('/points/adjust', [
     const operatorId = req.user.userId;
 
     const db = getDb();
-    const result = db.transaction(() => {
+    // BEGIN IMMEDIATE：防多 worker 下"读余额→插调整"竞态导致超上限发放/超额回收
+    const adjustTx = db.transaction(() => {
       const target = db.prepare('SELECT id FROM users WHERE id = ?').get(userId);
       if (!target) return { ok: false, message: '用户不存在' };
       const p = computePointsSync(db, userId);
@@ -259,7 +262,8 @@ router.post('/points/adjust', [
         userId, delta, reason, operatorId
       );
       return { ok: true };
-    })();
+    });
+    const result = adjustTx.immediate();
 
     if (!result.ok) {
       return res.status(400).json({ success: false, message: result.message });

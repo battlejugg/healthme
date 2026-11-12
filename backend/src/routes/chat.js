@@ -53,7 +53,9 @@ router.get('/messages/:friendId', [
     const params = [userId, friendId, friendId, userId];
 
     if (before) {
-      sql += ' AND timestamp < ?';
+      // 库内 timestamp 为 'YYYY-MM-DD HH:MM:SS'，客户端 before 为 ISO8601（含 T/Z），
+      // 字符串直接比较会错判，统一用 datetime() 归一化后再比较
+      sql += ' AND timestamp < datetime(?)';
       params.push(before);
     }
 

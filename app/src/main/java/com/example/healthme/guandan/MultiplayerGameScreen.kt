@@ -56,6 +56,8 @@ fun MultiplayerGameScreen(
     var showReconnectDialog by remember { mutableStateOf(false) }
     var reconnectFailed by remember { mutableStateOf(false) }
     var showExitConfirm by remember { mutableStateOf(false) }
+    // 对局结束结算信息（null 表示未结束）
+    var gameOverText by remember { mutableStateOf<String?>(null) }
     
     // 聊天相关状态
     var showChat by remember { mutableStateOf(false) }
@@ -165,6 +167,28 @@ fun MultiplayerGameScreen(
 
         // 游戏结束
         wsManager.on("game_over") { data ->
+            // 结算到达时关闭可能残留的重连弹窗，展示结果
+            showReconnectDialog = false
+            isReconnecting = false
+            try {
+                val jsonStr = when (data) {
+                    is org.json.JSONObject -> data.toString()
+                    is String -> data
+                    else -> null
+                }
+                val winner = if (jsonStr != null) {
+                    val obj = org.json.JSONObject(jsonStr)
+                    obj.optString("winner", "")
+                } else ""
+                gameOverText = when (winner) {
+                    "self" -> "头游！本家第一个出完牌"
+                    "team" -> "队友获胜，本家队伍胜利"
+                    "" -> "对局结束"
+                    else -> "对手（$winner）获胜"
+                }
+            } catch (e: Exception) {
+                gameOverText = "对局结束"
+            }
             if (!gameRecordSaved) {
                 gameRecordSaved = true
                 // 解析游戏结果
@@ -288,9 +312,13 @@ fun MultiplayerGameScreen(
         }
     }
 
-    // 系统返回键：对局中先弹确认，避免误触直接掉线；确认框打开时返回键关闭确认框
+    // 系统返回键：结算后直接退出对局页；对局中先弹确认，避免误触直接掉线；确认框打开时返回键关闭确认框
     androidx.activity.compose.BackHandler {
-        showExitConfirm = !showExitConfirm
+        if (gameOverText != null) {
+            navController.popBackStack()
+        } else {
+            showExitConfirm = !showExitConfirm
+        }
     }
 
     Scaffold(
@@ -446,6 +474,46 @@ fun MultiplayerGameScreen(
                             }
                         } else {
                             CircularProgressIndicator()
+                        }
+                    }
+                }
+            }
+        }
+
+        // 对局结算对话框
+        gameOverText?.let { resultText ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0x80000000)),
+                contentAlignment = Alignment.Center
+            ) {
+                Card(
+                    modifier = Modifier.padding(32.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            "对局结束",
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            resultText,
+                            fontSize = 15.sp,
+                            textAlign = TextAlign.Center,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(20.dp))
+                        Button(onClick = {
+                            wsManager.leaveRoom()
+                            navController.popBackStack()
+                        }) {
+                            Text("返回房间")
                         }
                     }
                 }

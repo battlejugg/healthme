@@ -2,12 +2,49 @@
  * 象棋 WebSocket 处理器
  */
 
-const rooms = new Map(); // roomId -> { players: [], gameState }
+const jwt = require('jsonwebtoken');
+const WebSocket = require('ws');
+const { isJtiRevoked } = require('../services/sessionService');
+const { consumeTicket } = require('../services/wsTicketService');
+const { validateChessMove } = require('./chessRules');
+const chessRoomStore = require('./chessRoomStore');
+require('dotenv').config();
+
+const rooms = new Map(); // roomId -> ChessRoom
+
+// 掉线座位宽限期：全员离线超过该时长后清理房间与快照
+const SEAT_GRACE_MS = 30 * 60 * 1000;
+
+// 过期房间清理：每 60s 扫一次超宽限的快照/内存房间
+setInterval(() => {
+  chessRoomStore.cleanupExpired(rooms, SEAT_GRACE_MS)
+    .then(ids => { if (ids.length) console.log(`清理过期象棋房间: ${ids.join(', ')}`); })
+    .catch(() => {});
+}, 60000).unref();
+
+// 心跳探活：半开连接（客户端被杀/断网收不到 close）30s 一轮 ping，
+// 上一轮 ping 无 pong 回应即 terminate，触发 close 回收房间玩家
+setInterval(() => {
+  for (const room of rooms.values()) {
+    for (const p of room.players) {
+      const ws = p.ws;
+      if (!ws || ws.readyState !== WebSocket.OPEN) continue;
+      if (ws.isAlive === false) {
+        ws.terminate();
+        continue;
+      }
+      ws.isAlive = false;
+      ws.ping();
+    }
+  }
+}, 30000).unref();
 
 class ChessRoom {
   constructor(roomId) {
     this.roomId = roomId;
-    this.players = []; // [{ws, playerId, color, ready}]
+    this.players = []; // [{ws, playerId, color, ready}]，ws=null 表示座位保留但掉线
+    this.emptySince = null; // 全员掉线起始时间；NULL=至少一人在线
+    this.drawRequestFrom = null; // 待确认求和的发起者 playerId（瞬态，不入快照）
     this.gameState = {
       board: this.getInitialBoard(),
       currentTurn: 'red',
@@ -60,15 +97,35 @@ class ChessRoom {
   }
 
   addPlayer(ws, playerId) {
+    // 同 playerId 重连接管：替换该槽位 ws、保留原颜色并关闭旧连接，
+    // 避免重复条目导致颜色错发、旧连接 close 时把新会话一并移除
+    const existing = this.players.find(p => p.playerId === playerId);
+    if (existing) {
+      if (existing.ws !== ws) {
+        const old = existing.ws;
+        existing.ws = ws;
+        if (old) { try { old.close(4000, 'replaced by reconnect'); } catch (e) {} }
+      }
+      this.emptySince = null;
+      return existing.color;
+    }
     const color = this.players.length === 0 ? 'red' : 'black';
     this.players.push({ ws, playerId, color, ready: false });
+    this.emptySince = null;
     return color;
   }
 
-  removePlayer(playerId) {
-    this.players = this.players.filter(p => p.playerId !== playerId);
-    if (this.players.length === 0) {
-      rooms.delete(this.roomId);
+  // 掉线保留座位（断开 ≠ 离开）：仅置空 ws 并重置 ready，
+  // 宽限期内同 playerId 重连可恢复颜色与局面；超期由 cleanupExpired 清理
+  removePlayer(playerId, ws = null) {
+    const p = this.players.find(x => x.playerId === playerId);
+    if (!p) return;
+    // 已被同 playerId 新连接接管时，旧连接的过期回调不得移除新会话
+    if (ws && p.ws !== ws) return;
+    p.ws = null;
+    p.ready = false;
+    if (this.players.every(x => !x.ws)) {
+      this.emptySince = Date.now();
     }
   }
 
@@ -90,6 +147,8 @@ class ChessRoom {
   broadcast(message, excludePlayerId = null) {
     this.players.forEach(player => {
       if (player.playerId !== excludePlayerId) {
+        // 掉线座位 ws=null，跳过发送
+        if (!player.ws || player.ws.readyState !== WebSocket.OPEN) return;
         try {
           player.ws.send(JSON.stringify(message));
         } catch (error) {
@@ -101,7 +160,7 @@ class ChessRoom {
 
   sendToPlayer(playerId, message) {
     const player = this.getPlayer(playerId);
-    if (player) {
+    if (player && player.ws && player.ws.readyState === WebSocket.OPEN) {
       try {
         player.ws.send(JSON.stringify(message));
       } catch (error) {
@@ -114,15 +173,27 @@ class ChessRoom {
     const player = this.getPlayer(playerId);
     if (!player) return { success: false, message: '玩家不存在' };
 
+    // 对局门槛：开局需双方就位；已开局后允许对方掉线时继续走子
+    // （掉线方重连后由 gameState 全量同步，宽限期内保留座位）
+    if (this.players.length < 2) {
+      return { success: false, message: '对局尚未开始' };
+    }
+    if (this.gameState.moveHistory.length === 0 && !this.allPlayersReady()) {
+      return { success: false, message: '对局尚未开始' };
+    }
+    if (this.gameState.isGameOver) {
+      return { success: false, message: '对局已结束' };
+    }
+
     // 检查是否轮到该玩家
     if (this.gameState.currentTurn !== player.color) {
       return { success: false, message: '还没轮到你走棋' };
     }
 
-    // 验证移动是否合法（这里简化处理，实际应该调用象棋引擎验证）
-    const valid = this.validateMove(fromX, fromY, toX, toY, player.color);
-    if (!valid) {
-      return { success: false, message: '非法移动' };
+    // 服务端权威规则校验（chessRules：走法规则 + 禁送将/禁照面）
+    const check = validateChessMove(this.gameState.board.pieces, fromX, fromY, toX, toY, player.color);
+    if (!check.ok) {
+      return { success: false, message: check.message };
     }
 
     // 执行移动
@@ -170,26 +241,6 @@ class ChessRoom {
     return { success: true };
   }
 
-  validateMove(fromX, fromY, toX, toY, color) {
-    // 简化的移动验证（实际应该实现完整的象棋规则）
-    const piece = this.gameState.board.pieces.find(
-      p => p.x === fromX && p.y === fromY && p.color === color
-    );
-
-    if (!piece) return false;
-
-    // 检查目标位置是否有自己的棋子
-    const targetPiece = this.gameState.board.pieces.find(
-      p => p.x === toX && p.y === toY
-    );
-
-    if (targetPiece && targetPiece.color === color) return false;
-
-    // 这里应该根据棋子类型验证移动规则
-    // 暂时简化处理，允许任意移动
-    return true;
-  }
-
   getGameState() {
     return {
       type: 'gameState',
@@ -209,7 +260,7 @@ class ChessRoom {
   }
 }
 
-function handleChessConnection(ws, req) {
+async function handleChessConnection(ws, req) {
   const url = new URL(req.url, `http://${req.headers.host}`);
   // URL 格式: /ws/chess/{roomId}?playerId={playerId}（兼容 /chess/{roomId}）
   const pathParts = url.pathname.split('/').filter(Boolean); // ['ws','chess',roomId] 或 ['chess',roomId]
@@ -222,10 +273,72 @@ function handleChessConnection(ws, req) {
     return;
   }
 
-  // 获取或创建房间
+  // 鉴权：优先一次性 ticket（POST /api/v1/auth/ws-ticket 换取，避免长效 JWT 进 URL/日志），
+  // 兼容存量客户端 ?token=（nginx/morgan 已对 WS 路径脱敏）
+  const ticket = url.searchParams.get('ticket');
+  const token = url.searchParams.get('token');
+  let uid;
+  let jti = null;
+  if (ticket) {
+    const t = await consumeTicket(ticket);
+    if (!t) {
+      ws.send(JSON.stringify({ type: 'error', message: '鉴权失败：ticket 无效、已过期或已使用' }));
+      ws.close(4001, 'unauthorized');
+      return;
+    }
+    uid = String(t.userId);
+    jti = t.jti || null;
+  } else if (token) {
+    let decoded;
+    try {
+      decoded = jwt.verify(token, process.env.JWT_SECRET);
+    } catch (error) {
+      ws.send(JSON.stringify({ type: 'error', message: '鉴权失败：令牌无效或已过期' }));
+      ws.close(4001, 'unauthorized');
+      return;
+    }
+    uid = String(decoded.userId);
+    jti = decoded.jti || null;
+  } else {
+    ws.send(JSON.stringify({ type: 'error', message: '鉴权失败：缺少登录凭证' }));
+    ws.close(4001, 'unauthorized');
+    return;
+  }
+  // 防冒充：自报 playerId 必须与鉴权得到的 userId 一致
+  // （APP 端约定 playerId 形如 "user-{userId}"，同时兼容直接传裸 userId）
+  if (playerId !== uid && playerId !== `user-${uid}`) {
+    ws.send(JSON.stringify({ type: 'error', message: '鉴权失败：玩家身份与登录令牌不一致' }));
+    ws.close(4003, 'forbidden');
+    return;
+  }
+  // 会话撤销：被踢/改密后的 jti 不得再连象棋 WS（与 HTTP 层一致；
+  // 异步查库不阻塞消息处理注册，查库失败不拒绝——凭证已验签）
+  if (jti) {
+    isJtiRevoked(jti)
+      .then((revoked) => {
+        if (revoked && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'error', message: '登录已失效，请重新登录' }));
+          ws.close(4001, 'revoked');
+        }
+      })
+      .catch(() => {});
+  }
+
+  // 获取或创建房间；内存 miss 时尝试从 SQLite 快照恢复（进程重启后的续局）
   let room = rooms.get(roomId);
   if (!room) {
-    room = new ChessRoom(roomId);
+    const snap = await chessRoomStore.loadRoom(roomId);
+    if (snap) {
+      room = new ChessRoom(roomId);
+      Object.assign(room.gameState, snap.gameState);
+      room.players = (snap.players || []).map(p => ({ ws: null, playerId: p.playerId, color: p.color, ready: false }));
+      // 恢复的座位全部离线：若无快照旧值则从现在起计宽限期，
+      // 否则 emptySince 恒为 null，该房间将永不超期（内存与 DB 行永久泄漏）
+      room.emptySince = snap.emptySince || Date.now();
+      console.log(`从快照恢复象棋房间 ${roomId}：${(snap.players || []).length} 个座位 / ${room.gameState.moveHistory.length} 步`);
+    } else {
+      room = new ChessRoom(roomId);
+    }
     rooms.set(roomId, room);
   }
 
@@ -238,6 +351,7 @@ function handleChessConnection(ws, req) {
 
   // 添加玩家
   const color = room.addPlayer(ws, playerId);
+  chessRoomStore.saveRoom(room);
 
   console.log(`玩家 ${playerId} 加入房间 ${roomId}，颜色: ${color}`);
 
@@ -279,20 +393,51 @@ function handleChessConnection(ws, req) {
   // 处理断开连接
   ws.on('close', () => {
     console.log(`玩家 ${playerId} 断开连接`);
-    room.removePlayer(playerId);
+    // 已被新连接接管时，旧连接的 close 不影响房间（不广播 playerLeft）
+    const cur = room.getPlayer(playerId);
+    if (cur && cur.ws !== ws) return;
+    // 对局已结束（房间已从 rooms Map 移除/替换）时不得再写快照，防止复活已删行
+    if (rooms.get(roomId) !== room) return;
+    // finishGame 的 await 窗口内（isGameOver 已置位但 rooms.delete 尚未执行）
+    // close 回调仍能通过上一守卫，须以结束标志拒绝回写
+    if (room.gameState.isGameOver) return;
+    room.removePlayer(playerId, ws);
+    chessRoomStore.saveRoom(room);
     room.broadcast({
       type: 'playerLeft',
       data: { playerId }
     });
   });
+
+  // error 兜底：ws 未注册 error 监听时 socket 异常会抛到进程级，直接崩掉 ws-server
+  ws.isAlive = true;
+  ws.on('pong', () => {
+    ws.isAlive = true;
+  });
+  ws.on('error', (err) => {
+    console.error(`玩家 ${playerId} 连接异常:`, err.message);
+    room.removePlayer(playerId, ws);
+  });
 }
 
-function handleChessMessage(ws, room, playerId, data) {
+// 统一对局结束路径：广播 gameOver → 结果落 game_records → 删快照与内存房间
+async function finishGame(room, winnerColor, reason, extra = {}) {
+  room.gameState.isGameOver = true;
+  room.gameState.winner = winnerColor;
+  room.broadcast({ type: 'gameOver', data: { winner: winnerColor, reason, ...extra } });
+  await chessRoomStore.recordGameResults(room, winnerColor, reason);
+  await chessRoomStore.deleteRoom(room.roomId);
+  rooms.delete(room.roomId);
+}
+
+async function handleChessMessage(ws, room, playerId, data) {
   const { type, payload } = data;
 
+  try {
   switch (type) {
     case 'playerReady':
       room.setPlayerReady(playerId, payload.ready);
+      chessRoomStore.saveRoom(room);
       room.broadcast({
         type: 'playerReady',
         data: { playerId, ready: payload.ready }
@@ -312,6 +457,8 @@ function handleChessMessage(ws, room, playerId, data) {
       const result = room.makeMove(playerId, fromX, fromY, toX, toY);
 
       if (result.success) {
+        // 走子后局面变化，先前的求和请求作废
+        room.drawRequestFrom = null;
         // 广播移动给所有玩家
         room.broadcast({
           type: 'chessMove',
@@ -324,6 +471,11 @@ function handleChessMessage(ws, room, playerId, data) {
             winner: room.gameState.winner
           }
         });
+        if (room.gameState.isGameOver) {
+          await finishGame(room, room.gameState.winner, 'checkmate');
+        } else {
+          chessRoomStore.saveRoom(room);
+        }
       } else {
         // 发送错误消息给玩家
         ws.send(JSON.stringify({
@@ -333,39 +485,31 @@ function handleChessMessage(ws, room, playerId, data) {
       }
       break;
 
-    case 'chessResign':
+    case 'chessResign': {
       const player = room.getPlayer(playerId);
       if (player) {
-        room.gameState.isGameOver = true;
-        room.gameState.winner = player.color === 'red' ? 'black' : 'red';
-        room.broadcast({
-          type: 'gameOver',
-          data: {
-            winner: room.gameState.winner,
-            reason: 'resign',
-            resignedPlayer: playerId
-          }
-        });
+        await finishGame(room, player.color === 'red' ? 'black' : 'red', 'resign', { resignedPlayer: playerId });
       }
       break;
+    }
 
     case 'requestDraw':
+      if (room.gameState.isGameOver) break;
+      room.drawRequestFrom = playerId;
       room.broadcast({
         type: 'drawRequest',
         data: { playerId }
       }, playerId);
       break;
 
-    case 'respondDraw':
+    case 'respondDraw': {
+      // 仅"存在待确认请求"且"应答者不是发起者本人"才生效，
+      // 否则任一玩家可单方强制和棋并直接落库结算
+      const initiator = room.drawRequestFrom;
+      if (!initiator || initiator === playerId) break;
+      room.drawRequestFrom = null;
       if (payload.accept) {
-        room.gameState.isGameOver = true;
-        room.broadcast({
-          type: 'gameOver',
-          data: {
-            winner: null,
-            reason: 'draw'
-          }
-        });
+        await finishGame(room, null, 'draw');
       } else {
         room.broadcast({
           type: 'drawRejected',
@@ -373,6 +517,7 @@ function handleChessMessage(ws, room, playerId, data) {
         });
       }
       break;
+    }
 
     case 'chat':
       room.broadcast({
@@ -387,6 +532,11 @@ function handleChessMessage(ws, room, playerId, data) {
 
     default:
       ws.send(JSON.stringify({ type: 'error', message: '未知消息类型' }));
+  }
+  } catch (error) {
+    // handleChessMessage 为 async 且调用方不 await，异常必须就地捕获避免 unhandledRejection
+    console.error('处理象棋消息失败:', error);
+    try { ws.send(JSON.stringify({ type: 'error', message: '服务器处理消息失败' })); } catch (e) {}
   }
 }
 

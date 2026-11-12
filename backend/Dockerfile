@@ -22,6 +22,6 @@ COPY docker/entrypoint.sh ./docker/entrypoint.sh
 RUN sed -i 's/\r$//' docker/entrypoint.sh && chmod +x docker/entrypoint.sh \
     && mkdir -p /app/data && chown -R node:node /app
 USER node
-EXPOSE 9090 9091
+EXPOSE 9090 9091 9092
 ENTRYPOINT ["./docker/entrypoint.sh"]
 CMD ["node", "src/cluster-master.js"]

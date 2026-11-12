@@ -1,6 +1,6 @@
 const express = require('express');
 const { body, validationResult, query } = require('express-validator');
-const { pool } = require('../database/pool');
+const { pool, getDb } = require('../database/pool');
 const { authenticateToken } = require('../middleware/auth');
 
 const router = express.Router();
@@ -38,6 +38,14 @@ router.get('/tags', [
   query('categoryId').optional().isInt()
 ], async (req, res) => {
   try {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      return res.status(400).json({
+        success: false,
+        message: errors.array()[0].msg
+      });
+    }
+
     const { categoryId } = req.query;
 
     let sql = `
@@ -280,6 +288,14 @@ router.get('/users/match', [
   })
 ], async (req, res) => {
   try {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      return res.status(400).json({
+        success: false,
+        message: errors.array()[0].msg
+      });
+    }
+
     const userId = req.user.userId;
     const { tagIds, limit = 20 } = req.query;
 
@@ -295,6 +311,7 @@ router.get('/users/match', [
         FROM users u
         JOIN user_tags ut ON u.id = ut.userId
         WHERE u.id != ?
+        AND u.isDeleted = 0
         AND ut.tagId IN (${tagIds.map(() => '?').join(',')})
       `;
       params.push(...tagIds.map(id => parseInt(id)));
@@ -304,6 +321,7 @@ router.get('/users/match', [
       sql += `
         FROM users u
         WHERE u.id != ?
+        AND u.isDeleted = 0
         ORDER BY RANDOM()
       `;
     }
@@ -313,18 +331,29 @@ router.get('/users/match', [
 
     const [users] = await pool.query(sql, params);
 
-    // 获取每个用户的标签
-    for (const user of users) {
-      const [tags] = await pool.query(
-        `SELECT t.id, t.tagName, c.categoryName
+    // 批量获取所有用户的标签（消除 N+1）
+    if (users.length > 0) {
+      const ids = users.map(u => u.id);
+      const [allTags] = await pool.query(
+        `SELECT ut.userId as _userId, t.id, t.tagName, c.categoryName
          FROM user_tags ut
          JOIN tag_library t ON ut.tagId = t.id
          JOIN tag_categories c ON t.categoryId = c.id
-         WHERE ut.userId = ?
-         LIMIT 10`,
-        [user.id]
+         WHERE ut.userId IN (${ids.map(() => '?').join(',')})
+         ORDER BY ut.userId, ut.addedAt DESC`,
+        ids
       );
-      user.tags = tags;
+      const tagsByUser = new Map();
+      for (const tag of allTags) {
+        const list = tagsByUser.get(tag._userId) || [];
+        if (list.length < 10) {
+          list.push({ id: tag.id, tagName: tag.tagName, categoryName: tag.categoryName });
+          tagsByUser.set(tag._userId, list);
+        }
+      }
+      for (const user of users) {
+        user.tags = tagsByUser.get(user.id) || [];
+      }
     }
 
     res.json({
@@ -357,26 +386,38 @@ router.get('/users/search', [
       });
     }
 
+    // 手机号仅精确匹配，避免 LIKE 模糊搜索被用于枚举探测
     const [users] = await pool.query(
       `SELECT id, nickname, avatarUrl, bio, gender
        FROM users
-       WHERE id != ? AND (nickname LIKE ? OR phone LIKE ?)
+       WHERE id != ? AND isDeleted = 0 AND (nickname LIKE ? OR phone = ?)
        LIMIT ?`,
-      [userId, `%${keyword}%`, `%${keyword}%`, parseInt(limit)]
+      [userId, `%${keyword}%`, keyword, parseInt(limit)]
     );
 
-    // 获取每个用户的标签
-    for (const user of users) {
-      const [tags] = await pool.query(
-        `SELECT t.id, t.tagName, c.categoryName
+    // 批量获取所有用户的标签（消除 N+1）
+    if (users.length > 0) {
+      const ids = users.map(u => u.id);
+      const [allTags] = await pool.query(
+        `SELECT ut.userId as _userId, t.id, t.tagName, c.categoryName
          FROM user_tags ut
          JOIN tag_library t ON ut.tagId = t.id
          JOIN tag_categories c ON t.categoryId = c.id
-         WHERE ut.userId = ?
-         LIMIT 10`,
-        [user.id]
+         WHERE ut.userId IN (${ids.map(() => '?').join(',')})
+         ORDER BY ut.userId, ut.addedAt DESC`,
+        ids
       );
-      user.tags = tags;
+      const tagsByUser = new Map();
+      for (const tag of allTags) {
+        const list = tagsByUser.get(tag._userId) || [];
+        if (list.length < 10) {
+          list.push({ id: tag.id, tagName: tag.tagName, categoryName: tag.categoryName });
+          tagsByUser.set(tag._userId, list);
+        }
+      }
+      for (const user of users) {
+        user.tags = tagsByUser.get(user.id) || [];
+      }
     }
 
     res.json({
@@ -402,7 +443,7 @@ router.get('/users/:id', async (req, res) => {
     const [users] = await pool.query(
       `SELECT id, nickname, avatarUrl, bio, gender, createdAt
        FROM users
-       WHERE id = ?`,
+       WHERE id = ? AND isDeleted = 0`,
       [targetUserId]
     );
 
@@ -483,9 +524,9 @@ router.post('/friends/request', [
       });
     }
 
-    // 检查目标用户是否存在
+    // 检查目标用户是否存在（已注销用户不可添加）
     const [targetUsers] = await pool.query(
-      'SELECT id FROM users WHERE id = ?',
+      'SELECT id FROM users WHERE id = ? AND isDeleted = 0',
       [toUserId]
     );
 
@@ -554,7 +595,7 @@ router.get('/friends/requests', async (req, res) => {
               u.id as fromUserId, u.nickname as fromNickname, u.avatarUrl as fromAvatar
        FROM friend_requests fr
        JOIN users u ON fr.fromUserId = u.id
-       WHERE fr.toUserId = ? AND fr.status = 0
+       WHERE fr.toUserId = ? AND fr.status = 0 AND u.isDeleted = 0
        ORDER BY fr.createdAt DESC`,
       [userId]
     );
@@ -565,7 +606,7 @@ router.get('/friends/requests', async (req, res) => {
               u.id as toUserId, u.nickname as toNickname, u.avatarUrl as toAvatar
        FROM friend_requests fr
        JOIN users u ON fr.toUserId = u.id
-       WHERE fr.fromUserId = ? AND fr.status = 0
+       WHERE fr.fromUserId = ? AND fr.status = 0 AND u.isDeleted = 0
        ORDER BY fr.createdAt DESC`,
       [userId]
     );
@@ -620,22 +661,27 @@ router.put('/friends/request/:id', [
     const request = requests[0];
     const newStatus = action === 'accept' ? 1 : 2;
 
-    // 更新请求状态
-    await pool.query(
-      'UPDATE friend_requests SET status = ? WHERE id = ?',
-      [newStatus, requestId]
-    );
+    // 状态更新 + 双向好友 INSERT 用事务（BEGIN IMMEDIATE）包裹，防并发写半套好友关系
+    const db = getDb();
+    const applied = db.transaction(() => {
+      const upd = db
+        .prepare('UPDATE friend_requests SET status = ? WHERE id = ? AND status = 0')
+        .run(newStatus, requestId);
+      if (upd.changes === 0) return false; // 已被并发处理
+      if (action === 'accept') {
+        db.prepare('INSERT OR IGNORE INTO friends (userId, friendId) VALUES (?, ?)')
+          .run(request.fromUserId, request.toUserId);
+        db.prepare('INSERT OR IGNORE INTO friends (userId, friendId) VALUES (?, ?)')
+          .run(request.toUserId, request.fromUserId);
+      }
+      return true;
+    }).immediate();
 
-    // 如果接受，创建好友关系
-    if (action === 'accept') {
-      await pool.query(
-        'INSERT INTO friends (userId, friendId) VALUES (?, ?)',
-        [request.fromUserId, request.toUserId]
-      );
-      await pool.query(
-        'INSERT INTO friends (userId, friendId) VALUES (?, ?)',
-        [request.toUserId, request.fromUserId]
-      );
+    if (!applied) {
+      return res.status(400).json({
+        success: false,
+        message: '请求已被处理'
+      });
     }
 
     res.json({
@@ -661,23 +707,34 @@ router.get('/friends', async (req, res) => {
       `SELECT u.id, u.nickname, u.avatarUrl, u.bio, u.gender, f.createdAt as friendSince
        FROM friends f
        JOIN users u ON f.friendId = u.id
-       WHERE f.userId = ? AND f.status = 1
+       WHERE f.userId = ? AND f.status = 1 AND u.isDeleted = 0
        ORDER BY f.createdAt DESC`,
       [userId]
     );
 
-    // 获取每个好友的标签
-    for (const friend of friends) {
-      const [tags] = await pool.query(
-        `SELECT t.id, t.tagName, c.categoryName
+    // 批量获取所有好友的标签（消除 N+1）
+    if (friends.length > 0) {
+      const ids = friends.map(f => f.id);
+      const [allTags] = await pool.query(
+        `SELECT ut.userId as _userId, t.id, t.tagName, c.categoryName
          FROM user_tags ut
          JOIN tag_library t ON ut.tagId = t.id
          JOIN tag_categories c ON t.categoryId = c.id
-         WHERE ut.userId = ?
-         LIMIT 5`,
-        [friend.id]
+         WHERE ut.userId IN (${ids.map(() => '?').join(',')})
+         ORDER BY ut.userId, ut.addedAt DESC`,
+        ids
       );
-      friend.tags = tags;
+      const tagsByUser = new Map();
+      for (const tag of allTags) {
+        const list = tagsByUser.get(tag._userId) || [];
+        if (list.length < 5) {
+          list.push({ id: tag.id, tagName: tag.tagName, categoryName: tag.categoryName });
+          tagsByUser.set(tag._userId, list);
+        }
+      }
+      for (const friend of friends) {
+        friend.tags = tagsByUser.get(friend.id) || [];
+      }
     }
 
     res.json({
@@ -724,6 +781,60 @@ router.delete('/friends/:friendId', async (req, res) => {
       success: false,
       message: '服务器错误'
     });
+  }
+});
+
+// ============================================
+// 好友位置共享 API（GPS/北斗坐标）
+// ============================================
+
+// 上报/更新自己的位置与共享开关
+router.put('/location', [
+  body('lat').isFloat({ min: -90, max: 90 }),
+  body('lng').isFloat({ min: -180, max: 180 }),
+  body('accuracy').optional().isFloat({ min: 0 }),
+  body('sharing').optional().isIn([0, 1, true, false])
+], async (req, res) => {
+  const errors = validationResult(req);
+  if (!errors.isEmpty()) {
+    return res.status(400).json({ success: false, message: '坐标参数不合法' });
+  }
+  try {
+    const { lat, lng, accuracy = 0, sharing = 1 } = req.body;
+    await pool.query(
+      `INSERT INTO user_locations (userId, lat, lng, accuracy, sharing, updatedAt)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(userId) DO UPDATE SET
+         lat = excluded.lat, lng = excluded.lng,
+         accuracy = excluded.accuracy, sharing = excluded.sharing,
+         updatedAt = excluded.updatedAt`,
+      [req.user.userId, Number(lat), Number(lng), Number(accuracy), sharing ? 1 : 0, Date.now()]
+    );
+    res.json({ success: true, message: '位置已更新' });
+  } catch (error) {
+    console.error('上报位置失败:', error);
+    res.status(500).json({ success: false, message: '服务器错误' });
+  }
+});
+
+// 获取正在共享位置的好友列表（仅 sharing=1 且 10 分钟内的坐标）
+router.get('/location/friends', async (req, res) => {
+  try {
+    const since = Date.now() - 10 * 60 * 1000;
+    const [rows] = await pool.query(
+      `SELECT l.userId, l.lat, l.lng, l.accuracy, l.updatedAt,
+              u.nickname, u.avatarUrl
+       FROM friends f
+       JOIN user_locations l ON l.userId = f.friendId AND l.sharing = 1
+       JOIN users u ON u.id = f.friendId
+       WHERE f.userId = ? AND f.status = 1 AND u.isDeleted = 0 AND l.updatedAt >= ?
+       ORDER BY l.updatedAt DESC`,
+      [req.user.userId, since]
+    );
+    res.json({ success: true, data: rows });
+  } catch (error) {
+    console.error('获取好友位置失败:', error);
+    res.status(500).json({ success: false, message: '服务器错误' });
   }
 });
 

@@ -7,6 +7,16 @@ const router = express.Router();
 // 所有接口都需要认证
 router.use(authenticateToken);
 
+// CSV 字段转义：
+// 1) 含逗号/引号/换行的字段加引号、内部引号翻倍，防格式破坏
+// 2) 以 = + - @ 制表符 回车开头的字段前置单引号，防 Excel/Sheets 公式注入
+function csvField(value) {
+  let s = value === null || value === undefined ? '' : String(value);
+  if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+  if (/[",\n\r]/.test(s)) s = `"${s.replace(/"/g, '""')}"`;
+  return s;
+}
+
 // ============================================
 // 数据导出 API
 // ============================================
@@ -35,28 +45,28 @@ router.get('/all', async (req, res) => {
 
     // 获取健康数据
     const [steps] = await pool.query(
-      'SELECT * FROM step_records WHERE userId = ? ORDER BY recordDate DESC',
+      'SELECT * FROM step_records WHERE userId = ? ORDER BY recordDate DESC LIMIT 10000',
       [userId]
     );
 
     const [sleep] = await pool.query(
-      'SELECT * FROM sleep_records WHERE userId = ? ORDER BY date DESC',
+      'SELECT * FROM sleep_records WHERE userId = ? ORDER BY date DESC LIMIT 10000',
       [userId]
     );
 
     const [diet] = await pool.query(
-      'SELECT * FROM taste_records WHERE userId = ? ORDER BY date DESC',
+      'SELECT * FROM taste_records WHERE userId = ? ORDER BY date DESC LIMIT 10000',
       [userId]
     );
 
     const [light] = await pool.query(
-      'SELECT * FROM light_records WHERE userId = ? ORDER BY date DESC',
+      'SELECT * FROM light_records WHERE userId = ? ORDER BY date DESC LIMIT 10000',
       [userId]
     );
 
     // 获取游戏数据
     const [games] = await pool.query(
-      'SELECT * FROM game_records WHERE userId = ? ORDER BY playedAt DESC',
+      'SELECT * FROM game_records WHERE userId = ? ORDER BY playedAt DESC LIMIT 10000',
       [userId]
     );
 
@@ -106,29 +116,29 @@ router.get('/all', async (req, res) => {
       // CSV 格式（简化版）
       res.setHeader('Content-Type', 'text/csv');
       res.setHeader('Content-Disposition', 'attachment; filename=healthme_export.csv');
-      
+
       let csv = '类型,日期,数据\n';
-      
+
       // 步数数据
       steps.forEach(record => {
-        csv += `步数,${record.recordDate},${record.steps}步\n`;
+        csv += ['步数', record.recordDate, `${record.steps}步`].map(csvField).join(',') + '\n';
       });
-      
+
       // 睡眠数据
       sleep.forEach(record => {
-        csv += `睡眠,${record.date},${record.duration}小时,质量${record.quality}\n`;
+        csv += ['睡眠', record.date, `${record.duration}小时`, `质量${record.quality}`].map(csvField).join(',') + '\n';
       });
-      
+
       // 饮食数据
       diet.forEach(record => {
-        csv += `饮食,${record.date},${record.foodName},${record.calories}千卡\n`;
+        csv += ['饮食', record.date, record.foodName, `${record.calories}千卡`].map(csvField).join(',') + '\n';
       });
-      
+
       // 光照数据
       light.forEach(record => {
-        csv += `光照,${record.date},${record.duration}小时,${record.lightType}\n`;
+        csv += ['光照', record.date, `${record.duration}小时`, record.lightType].map(csvField).join(',') + '\n';
       });
-      
+
       res.send(csv);
     } else {
       // JSON 格式
@@ -155,22 +165,22 @@ router.get('/health', async (req, res) => {
     const userId = req.user.userId;
 
     const [steps] = await pool.query(
-      'SELECT * FROM step_records WHERE userId = ? ORDER BY recordDate DESC',
+      'SELECT * FROM step_records WHERE userId = ? ORDER BY recordDate DESC LIMIT 10000',
       [userId]
     );
 
     const [sleep] = await pool.query(
-      'SELECT * FROM sleep_records WHERE userId = ? ORDER BY date DESC',
+      'SELECT * FROM sleep_records WHERE userId = ? ORDER BY date DESC LIMIT 10000',
       [userId]
     );
 
     const [diet] = await pool.query(
-      'SELECT * FROM taste_records WHERE userId = ? ORDER BY date DESC',
+      'SELECT * FROM taste_records WHERE userId = ? ORDER BY date DESC LIMIT 10000',
       [userId]
     );
 
     const [light] = await pool.query(
-      'SELECT * FROM light_records WHERE userId = ? ORDER BY date DESC',
+      'SELECT * FROM light_records WHERE userId = ? ORDER BY date DESC LIMIT 10000',
       [userId]
     );
 
@@ -200,7 +210,7 @@ router.get('/games', async (req, res) => {
     const userId = req.user.userId;
 
     const [games] = await pool.query(
-      'SELECT * FROM game_records WHERE userId = ? ORDER BY playedAt DESC',
+      'SELECT * FROM game_records WHERE userId = ? ORDER BY playedAt DESC LIMIT 10000',
       [userId]
     );
 

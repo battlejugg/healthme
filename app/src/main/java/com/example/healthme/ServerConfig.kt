@@ -23,6 +23,12 @@ object ServerConfig {
 
     fun initialize(context: Context) {
         prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        // release 构建禁止使用占位域名：未配置正式服务器时启动即失败，
+        // 避免用户数据打到无效/第三方域名
+        val resolved = prefs.getString(KEY_SERVER_URL, DEFAULT_SERVER_URL) ?: DEFAULT_SERVER_URL
+        if (!BuildConfig.DEBUG && resolved.contains("your-domain.com")) {
+            throw IllegalStateException("Release 构建未配置正式服务器域名（构建前设置 HEALTHME_SERVER_URL 环境变量）")
+        }
     }
 
     /**

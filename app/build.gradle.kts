@@ -21,10 +21,16 @@ android {
 
     signingConfigs {
         create("release") {
-            storeFile = file("healthme-release.jks")
-            storePassword = System.getenv("KEYSTORE_PASSWORD") ?: "HealthMe2026!"
-            keyAlias = "healthme"
-            keyPassword = System.getenv("KEY_PASSWORD") ?: "HealthMe2026!"
+            // 签名密码仅从环境变量读取，不落构建脚本；
+            // 未配置时 release 签名阶段自然失败（fail-fast），debug 构建不受影响
+            val ksPass = System.getenv("KEYSTORE_PASSWORD")
+            val keyPass = System.getenv("KEY_PASSWORD")
+            if (ksPass != null && keyPass != null) {
+                storeFile = file("healthme-release.jks")
+                storePassword = ksPass
+                keyAlias = "healthme"
+                keyPassword = keyPass
+            }
         }
     }
 
@@ -40,8 +46,10 @@ android {
             isShrinkResources = false
             signingConfig = signingConfigs.getByName("release")
             buildConfigField("Boolean", "DEBUG_MODE", "false")
-            // TODO 发布前替换为正式域名（需 HTTPS，WebSocket 自动转 wss://）
-            buildConfigField("String", "SERVER_URL", "\"https://your-domain.com\"")
+            // 正式域名由环境变量 HEALTHME_SERVER_URL 注入（需 HTTPS，WebSocket 自动转 wss://）；
+            // 未设置时保留占位域名，release 运行时 ServerConfig 会 fail-fast 报错
+            val releaseServerUrl = System.getenv("HEALTHME_SERVER_URL") ?: "https://your-domain.com"
+            buildConfigField("String", "SERVER_URL", "\"$releaseServerUrl\"")
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
@@ -97,6 +105,7 @@ dependencies {
     implementation(libs.gson)
     implementation(libs.okhttp)
     implementation(libs.coil.compose)
+    implementation("androidx.security:security-crypto:1.0.0")
     ksp(libs.room.compiler)
 
     testImplementation(libs.junit)

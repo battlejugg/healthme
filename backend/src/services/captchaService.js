@@ -11,14 +11,15 @@
  * - 图像由 captchaImage.js 纯 JS 渲染为 base64 PNG（零依赖，App 端解码路径最短）
  */
 const crypto = require('crypto');
-const { pool } = require('../database/pool');
+const { pool, getDb } = require('../database/pool');
 const cfg = require('../config/riskConfig');
 const { render, randomText } = require('./captchaImage');
 
-let tableReady = false;
+// single-flight：并发请求共享同一次建表 Promise，
+// 避免"先查后改"竞态导致 duplicate column / 重复初始化报错
+let initPromise = null;
 
-async function ensureTable() {
-  if (tableReady) return;
+async function initTable() {
   await pool.query(`
     CREATE TABLE IF NOT EXISTS captchas (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -35,7 +36,16 @@ async function ensureTable() {
   await pool.query(
     'CREATE INDEX IF NOT EXISTS idx_captcha_ip ON captchas(ip, createdAt)'
   );
-  tableReady = true;
+}
+
+function ensureTable() {
+  if (!initPromise) {
+    initPromise = initTable().catch((err) => {
+      initPromise = null; // 失败后允许下次请求重试
+      throw err;
+    });
+  }
+  return initPromise;
 }
 
 /**
@@ -118,33 +128,50 @@ async function verifyAndConsumeCaptcha({ captchaId, code, ip = '', deviceId = ''
   const record = rows[0];
 
   if (now > Number(record.expiresAt)) {
-    await pool.query('UPDATE captchas SET consumed = 1 WHERE id = ?', [record.id]);
+    await pool.query('UPDATE captchas SET consumed = 1 WHERE id = ? AND consumed = 0', [record.id]);
     return { ok: false, message: '图形验证码已过期，请刷新后重试' };
   }
 
   if (Number(record.attempts) >= cfg.CAPTCHA_MAX_ATTEMPTS) {
-    await pool.query('UPDATE captchas SET consumed = 1 WHERE id = ?', [record.id]);
+    await pool.query('UPDATE captchas SET consumed = 1 WHERE id = ? AND consumed = 0', [record.id]);
     return { ok: false, message: '图形验证码错误次数过多，请刷新后重试' };
   }
+
+  // 计数与消费必须是单条原子 UPDATE（better-sqlite3 同步语句即 SQLite 写锁内完成）：
+  // 若"先读 attempts/code 再回写"，并发可各自读到旧值，
+  // 绕过尝试次数上限爆破，或让正确码被两个并发请求双双消费
+  const bumpAttempts = () =>
+    getDb()
+      .prepare('UPDATE captchas SET attempts = attempts + 1 WHERE id = ? AND consumed = 0 AND attempts < ?')
+      .run(record.id, cfg.CAPTCHA_MAX_ATTEMPTS);
 
   // 绑定校验：仅当创建时记录了来源且当前也带上了来源时才比对，
   // 避免旧版本客户端（不带 deviceId header）因空值不等被误拒
   if (record.ip && ip && record.ip !== ip) {
-    await pool.query('UPDATE captchas SET attempts = attempts + 1 WHERE id = ?', [record.id]);
+    bumpAttempts();
     return { ok: false, message: '图形验证码已失效，请刷新后重试' };
   }
   if (record.deviceId && deviceId && record.deviceId !== deviceId) {
-    await pool.query('UPDATE captchas SET attempts = attempts + 1 WHERE id = ?', [record.id]);
+    bumpAttempts();
     return { ok: false, message: '图形验证码已失效，请刷新后重试' };
   }
 
   if (String(record.code).toLowerCase() !== input.toLowerCase()) {
-    await pool.query('UPDATE captchas SET attempts = attempts + 1 WHERE id = ?', [record.id]);
-    const remain = cfg.CAPTCHA_MAX_ATTEMPTS - Number(record.attempts) - 1;
-    return { ok: false, message: `图形验证码错误，还可尝试 ${Math.max(remain, 0)} 次` };
+    const info = bumpAttempts();
+    if (info.changes === 0) {
+      return { ok: false, message: '图形验证码错误次数过多，请刷新后重试' };
+    }
+    const cur = getDb().prepare('SELECT attempts FROM captchas WHERE id = ?').get(record.id);
+    const remain = Math.max(0, cfg.CAPTCHA_MAX_ATTEMPTS - Number(cur ? cur.attempts : cfg.CAPTCHA_MAX_ATTEMPTS));
+    return { ok: false, message: `图形验证码错误，还可尝试 ${remain} 次` };
   }
 
-  await pool.query('UPDATE captchas SET consumed = 1 WHERE id = ?', [record.id]);
+  const consumed = getDb()
+    .prepare('UPDATE captchas SET consumed = 1 WHERE id = ? AND consumed = 0 AND attempts < ?')
+    .run(record.id, cfg.CAPTCHA_MAX_ATTEMPTS);
+  if (consumed.changes === 0) {
+    return { ok: false, message: '图形验证码已失效，请刷新后重试' };
+  }
   return { ok: true, message: '验证成功' };
 }
 

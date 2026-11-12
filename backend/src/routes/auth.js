@@ -2,7 +2,7 @@ const express = require('express');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const { body, validationResult } = require('express-validator');
-const { pool } = require('../database/pool');
+const { pool, getDb } = require('../database/pool');
 const { authenticateToken } = require('../middleware/auth');
 const { sendCode, verifyAndConsume } = require('../services/verificationCodeService');
 const {
@@ -19,6 +19,7 @@ const {
   verifyAndConsumeCaptcha,
   captchaRequiredFor,
 } = require('../services/captchaService');
+const { issueTicket } = require('../services/wsTicketService');
 const cfg = require('../config/riskConfig');
 const crypto = require('crypto');
 const {
@@ -31,9 +32,10 @@ const {
 
 const router = express.Router();
 
-// 统一取客户端 IP（兼容反向代理）
+// 统一取客户端 IP：依赖 app.js 的 trust proxy 设置，req.ip 即代理链
+// 解析出的真实客户端；不得直接取 XFF 首段（可被客户端伪造）
 function clientIp(req) {
-  return (req.headers['x-forwarded-for'] || req.ip || '').split(',')[0].trim();
+  return String(req.ip || '').replace(/^::ffff:/, '');
 }
 
 // Phase 2：客户端能力声明（决定是否强制图形码）
@@ -192,34 +194,50 @@ router.post('/register', [
 
     // 密码加密
     const hashedPassword = await bcrypt.hash(password, 10);
+    // 密保答案同样只存哈希，禁止明文入库
+    const hashedSecurityAnswer = securityAnswer ? await bcrypt.hash(String(securityAnswer), 10) : '';
 
-    // 插入用户（虚拟运营商号段建号即置受限标记）
-    const [result] = await pool.query(
-      `INSERT INTO users (phone, password, nickname, gender, birthDate, securityQuestion, securityAnswer, isRestricted) 
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      [phone, hashedPassword, nickname, gender || 0, birthDate || null, securityQuestion || '', securityAnswer || '', isRestricted]
-    );
+    // 插入用户（虚拟运营商号段建号即置受限标记）。
+    // users + user_info + lastLoginAt 必须同事务：任一失败整体回滚，
+    // 否则会留下无 user_info 的孤儿账号；phone UNIQUE 撞库返回 409 而非 500
+    const db = getDb();
+    let userId;
+    try {
+      db.transaction(() => {
+        const info = db.prepare(
+          `INSERT INTO users (phone, password, nickname, gender, birthDate, securityQuestion, securityAnswer, isRestricted) 
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        ).run(phone, hashedPassword, nickname, gender || 0, birthDate || null, securityQuestion || '', hashedSecurityAnswer, isRestricted);
+        userId = Number(info.lastInsertRowid);
+        db.prepare('INSERT INTO user_info (userId) VALUES (?)').run(userId);
+        db.prepare("UPDATE users SET lastLoginAt = datetime('now') WHERE id = ?").run(userId);
+      }).immediate();
+    } catch (e) {
+      if (String(e.message).includes('UNIQUE')) {
+        return res.status(409).json({ success: false, message: '该手机号已注册' });
+      }
+      throw e;
+    }
 
-    const userId = result.insertId;
-
-    // 创建用户详细信息
-    await pool.query(
-      'INSERT INTO user_info (userId) VALUES (?)',
-      [userId]
-    );
-
-    // 生成 JWT token
+    // 生成 JWT token（注册即自动登录：同样签发 jti 并记录设备，使会话可被撤销）
+    const jti = crypto.randomUUID();
     const token = jwt.sign(
-      { userId, phone, nickname, isAdmin: false },
+      { userId, phone, nickname, isAdmin: false, jti },
       process.env.JWT_SECRET,
       { expiresIn: process.env.JWT_EXPIRES_IN || '7d' }
     );
 
-    // 更新最后登录时间
-    await pool.query(
-      "UPDATE users SET lastLoginAt = datetime('now') WHERE id = ?",
-      [userId]
-    );
+    await ensureTables();
+    await recordLogin({
+      userId,
+      deviceId: deviceIdOf(req),
+      deviceName: String(req.body.deviceName || '').trim().slice(0, 60),
+      ip,
+      jti,
+      // 按 token 实际签发 exp 记录，避免与 JWT_EXPIRES_IN 配置脱钩
+      tokenExpiresAt: jwt.decode(token).exp * 1000
+    });
+    pruneExpired().catch(() => {});
 
     res.status(201).json({
       success: true,
@@ -282,7 +300,7 @@ router.post('/login', [
     // 查找用户（先确保会话表与 users.isDeleted 列就绪——存量库需懒 ALTER）
     await ensureTables();
     const [users] = await pool.query(
-      'SELECT id, phone, password, nickname, gender, birthDate, avatarUrl, bio, isAdmin, isRestricted, isDeleted FROM users WHERE phone = ?',
+      'SELECT id, phone, password, nickname, gender, birthDate, avatarUrl, bio, isAdmin, isRestricted, isDeleted, isPaidUser FROM users WHERE phone = ?',
       [phone]
     );
 
@@ -345,7 +363,8 @@ router.post('/login', [
       deviceName: String(req.body.deviceName || '').trim().slice(0, 60),
       ip,
       jti,
-      tokenExpiresAt: Date.now() + 7 * 24 * 3600 * 1000
+      // 按 token 实际签发 exp 记录，避免与 JWT_EXPIRES_IN 配置脱钩
+      tokenExpiresAt: jwt.decode(token).exp * 1000
     });
     pruneExpired().catch(() => {});
 
@@ -371,7 +390,8 @@ router.post('/login', [
           birthDate: user.birthDate,
           avatarUrl: user.avatarUrl,
           bio: user.bio,
-          isAdmin: user.isAdmin === 1
+          isAdmin: user.isAdmin === 1,
+          isPaidUser: user.isPaidUser === 1
         }
       }
     });
@@ -413,7 +433,10 @@ router.post('/reset-password', [
     const hashedPassword = await bcrypt.hash(newPassword, 10);
     await pool.query('UPDATE users SET password = ? WHERE id = ?', [hashedPassword, users[0].id]);
 
-    res.json({ success: true, message: '密码重置成功' });
+    // 密码已变更：撤销该账号全部会话（含盗号者持有的旧 token），全部设备需重新登录
+    await revokeAllForUser(users[0].id);
+
+    res.json({ success: true, message: '密码重置成功，请使用新密码重新登录' });
   } catch (error) {
     console.error('重置密码失败:', error);
     res.status(500).json({ success: false, message: '服务器错误，请稍后重试' });
@@ -675,6 +698,21 @@ router.delete('/account', authenticateToken, [
   }
 });
 
+// WS 一次性连接 ticket：客户端先走 HTTPS 换 ticket，再用 ?ticket= 建连，
+// 避免把长效 JWT 放进 WS URL/访问日志（见 services/wsTicketService.js）
+router.post('/ws-ticket', authenticateToken, async (req, res) => {
+  try {
+    const { ticket, expiresInSec } = await issueTicket({
+      userId: req.user.userId,
+      jti: req.user.jti,
+    });
+    res.json({ success: true, data: { ticket, expiresIn: expiresInSec } });
+  } catch (error) {
+    console.error('签发 WS ticket 失败:', error);
+    res.status(500).json({ success: false, message: '服务器错误' });
+  }
+});
+
 // 更新用户信息
 router.put('/me', authenticateToken, [
   body('nickname')
@@ -688,6 +726,14 @@ router.put('/me', authenticateToken, [
     .withMessage('个性签名最多200字符')
 ], async (req, res) => {
   try {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      return res.status(400).json({
+        success: false,
+        message: errors.array()[0].msg
+      });
+    }
+
     const userId = req.user.userId;
     const { nickname, gender, birthDate, avatarUrl, bio, height, weight, targetSteps, targetSleep, targetCalories, targetWater, city, province } = req.body;
 

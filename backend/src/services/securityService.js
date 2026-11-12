@@ -14,10 +14,10 @@
 const { pool } = require('../database/pool');
 const cfg = require('../config/riskConfig');
 
-let tableReady = false;
+// single-flight：并发请求共享同一次建表 Promise，避免冷启动并发初始化竞态
+let initPromise = null;
 
-async function ensureTable() {
-  if (tableReady) return;
+async function initTables() {
   await pool.query(`
     CREATE TABLE IF NOT EXISTS security_bans (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -66,9 +66,13 @@ async function ensureTable() {
     "SELECT name FROM pragma_table_info('registration_log')"
   );
   if (!reglogCols.some((c) => c.name === 'deviceId')) {
-    await pool.query(
-      "ALTER TABLE registration_log ADD COLUMN deviceId VARCHAR(64) DEFAULT ''"
-    );
+    try {
+      await pool.query(
+        "ALTER TABLE registration_log ADD COLUMN deviceId VARCHAR(64) DEFAULT ''"
+      );
+    } catch {
+      // 跨进程并发：另一 worker 已补列，duplicate column 可安全忽略
+    }
   }
   await pool.query(
     'CREATE INDEX IF NOT EXISTS idx_reglog_device_created ON registration_log(deviceId, createdAt)'
@@ -85,8 +89,16 @@ async function ensureTable() {
   await pool.query(
     'CREATE INDEX IF NOT EXISTS idx_login_fails_key_time ON login_fails(key, createdAt)'
   );
+}
 
-  tableReady = true;
+function ensureTable() {
+  if (!initPromise) {
+    initPromise = initTables().catch((err) => {
+      initPromise = null; // 失败后允许下次请求重试
+      throw err;
+    });
+  }
+  return initPromise;
 }
 
 // ── 号段情报 ────────────────────────────────────────────────

@@ -54,6 +54,7 @@ local.properties
 !gradlew
 !gradlew.bat
 !backend/scripts/*.ps1
+!backend/docker/*.sh
 
 # 测试脚本
 test_*.ps1

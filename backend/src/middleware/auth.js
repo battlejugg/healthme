@@ -43,35 +43,35 @@ async function authenticateToken(req, res, next) {
   }
 }
 
-// 管理员权限检查
-function requireAdmin(req, res, next) {
+// 管理员权限检查：JWT 声明仅作快速拒绝，最终以库内实时值为准，
+// 避免管理员被降级后其旧 token 在 7 天有效期内仍保留全部管理权限
+async function requireAdmin(req, res, next) {
   if (!req.user || !req.user.isAdmin) {
     return res.status(403).json({
       success: false,
       message: '需要管理员权限'
     });
   }
-  next();
-}
-
-// 可选认证（不强制要求登录）
-function optionalAuth(req, res, next) {
-  const authHeader = req.headers['authorization'];
-  const token = authHeader && authHeader.split(' ')[1];
-
-  if (token) {
-    try {
-      const decoded = jwt.verify(token, process.env.JWT_SECRET);
-      req.user = decoded;
-    } catch (error) {
-      // Token invalid, continue without user
+  try {
+    const { pool } = require('../database/pool');
+    const [rows] = await pool.query('SELECT isAdmin FROM users WHERE id = ?', [req.user.userId]);
+    if (!rows.length || !rows[0].isAdmin) {
+      return res.status(403).json({
+        success: false,
+        message: '需要管理员权限'
+      });
     }
+    next();
+  } catch (error) {
+    console.error('管理员权限实时校验失败:', error.message);
+    return res.status(403).json({
+      success: false,
+      message: '权限校验暂不可用'
+    });
   }
-  next();
 }
 
 module.exports = {
   authenticateToken,
-  requireAdmin,
-  optionalAuth
+  requireAdmin
 };

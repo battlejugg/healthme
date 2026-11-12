@@ -54,8 +54,10 @@ fun LoginScreen(navController: NavController) {
                 } else if (loginPassword.isBlank()) {
                     msg = "请输入密码"
                 } else {
-                    // 路由参数必须编码：密码/手机号含 % ? # / 等字符时否则导航抛异常崩溃
-                    navController.navigate("register/${android.net.Uri.encode(phone)}/${android.net.Uri.encode(loginPassword)}")
+                    // 密码不进路由（路由会留在返回栈/日志中），经内存草稿一次性传递
+                    RegistrationDraft.phone = phone
+                    RegistrationDraft.password = loginPassword
+                    navController.navigate("register/${android.net.Uri.encode(phone)}")
                 }
             },
             modifier = Modifier.fillMaxWidth()

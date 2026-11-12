@@ -1,6 +1,6 @@
 const express = require('express');
 const { body, validationResult, query } = require('express-validator');
-const { pool, db } = require('../database/pool');
+const { pool, getDb } = require('../database/pool');
 const { authenticateToken } = require('../middleware/auth');
 
 const router = express.Router();
@@ -20,6 +20,14 @@ router.get('/records', [
   query('limit').optional().isInt({ min: 1, max: 100 })
 ], async (req, res) => {
   try {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      return res.status(400).json({
+        success: false,
+        message: errors.array()[0].msg
+      });
+    }
+
     const userId = req.user.userId;
     const { gameType, startDate, endDate, limit = 30 } = req.query;
 
@@ -63,6 +71,14 @@ router.get('/stats', [
   query('gameType').optional().isIn(['guandan', 'game24', 'chess'])
 ], async (req, res) => {
   try {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      return res.status(400).json({
+        success: false,
+        message: errors.array()[0].msg
+      });
+    }
+
     const userId = req.user.userId;
     const { gameType } = req.query;
 
@@ -177,6 +193,7 @@ router.post('/records/batch', async (req, res) => {
     }
 
     // 批量插入 - 使用事务
+    const db = getDb();
     const insertStmt = db.prepare(`
       INSERT INTO game_records (userId, gameType, gameMode, score, result, duration, opponents)
       VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -272,6 +289,23 @@ router.get('/leaderboard', [
 // 用户成就 API
 // ============================================
 
+// 成就白名单：解锁条件全部以服务端 game_records 统计为准，
+// 客户端只提交 achievementKey，名称用服务端规范值（防伪造刷成就）。
+// perfect_score（连续答对5题）无服务端对应数据，不列入白名单 → 拒绝直接解锁。
+const ACHIEVEMENT_RULES = {
+  first_game: { name: '初次游戏', check: (s) => s.totalGames >= 1 },
+  guandan_novice: { name: '蛋新手', check: (s) => s.guandanWins >= 1 },
+  guandan_expert: { name: '掼蛋高手', check: (s) => s.guandanWins >= 5 },
+  guandan_master: { name: '掼蛋大师', check: (s) => s.guandanWins >= 10 },
+  game24_novice: { name: '24分新手', check: (s) => s.game24Wins >= 1 },
+  game24_expert: { name: '24分高手', check: (s) => s.game24Wins >= 5 },
+  game24_master: { name: '24分大师', check: (s) => s.game24Wins >= 10 },
+  game_enthusiast: { name: '游戏达人', check: (s) => s.totalGames >= 20 },
+  speed_master: { name: '速度大师', check: (s) => s.fastGame24 >= 1 },
+  multiplayer_win: { name: '联机首胜', check: (s) => s.multiplayerWins >= 1 },
+  ten_games: { name: '十场纪念', check: (s) => s.totalGames >= 10 },
+};
+
 // 获取用户成就
 router.get('/achievements', async (req, res) => {
   try {
@@ -315,6 +349,15 @@ router.post('/achievements', [
       });
     }
 
+    // 服务端校验：成就必须能对照 game_records 统计达标才可落库
+    const rule = ACHIEVEMENT_RULES[achievementKey];
+    if (!rule) {
+      return res.status(403).json({
+        success: false,
+        message: '该成就无法由服务端验证，已拒绝解锁'
+      });
+    }
+
     // 检查是否已解锁
     const [existing] = await pool.query(
       'SELECT id FROM user_achievements WHERE userId = ? AND achievementKey = ?',
@@ -328,10 +371,30 @@ router.post('/achievements', [
       });
     }
 
-    // 解锁成就
+    const stats = getDb()
+      .prepare(`
+        SELECT
+          COUNT(*) AS totalGames,
+          COALESCE(SUM(CASE WHEN gameType = 'guandan' AND result = 'win' THEN 1 ELSE 0 END), 0) AS guandanWins,
+          COALESCE(SUM(CASE WHEN gameType = 'game24' AND result = 'win' THEN 1 ELSE 0 END), 0) AS game24Wins,
+          COALESCE(SUM(CASE WHEN result = 'win' AND gameMode = 'multiplayer' THEN 1 ELSE 0 END), 0) AS multiplayerWins,
+          COALESCE(SUM(CASE WHEN gameType = 'game24' AND duration > 0 AND duration <= 30 THEN 1 ELSE 0 END), 0) AS fastGame24
+        FROM game_records
+        WHERE userId = ?
+      `)
+      .get(userId);
+
+    if (!rule.check(stats)) {
+      return res.status(400).json({
+        success: false,
+        message: '未达到成就解锁条件'
+      });
+    }
+
+    // 解锁成就（名称取服务端规范值）
     await pool.query(
       'INSERT INTO user_achievements (userId, achievementKey, achievementName) VALUES (?, ?, ?)',
-      [userId, achievementKey, achievementName]
+      [userId, achievementKey, rule.name]
     );
 
     res.status(201).json({

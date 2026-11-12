@@ -7,7 +7,7 @@
  * App 端仍连 http://host:9090（路径 /socket.io），零改动。
  *
  * 客户端协议（提取自 GuandanWebSocketManager / Game24WebSocketManager）：
- * - 掼蛋：仅 polling 传输、无 auth。
+ * - 掼蛋：仅 polling 传输，握手携带 JWT（auth.token + auth.userId，服务端校验一致）。
  *   客户端 → 服务端: get_rooms / create_room / join_room{roomId} / leave_room /
  *     toggle_ready / play_cards{cards} / pass_turn / send_chat{message} /
  *     reconnect_game{roomId} / pong
@@ -15,7 +15,7 @@
  *     game_started / cards_played / player_passed / game_over / chat_message /
  *     player_disconnected / reconnected / reconnect_failed / timer_update / ping / error
  *   房间玩家位置是相对视角：self / right / top / left（按观察者座位换算）。
- * - 24点：仅 websocket 传输，auth = {userId, username, gameType:'game24'}。
+ * - 24点：仅 websocket 传输，auth = {token, userId, username, gameType:'game24'}（JWT 握手校验）。
  *   客户端 → 服务端: get_rooms / create_room / join_room{roomId} / toggle_ready /
  *     submit_answer(JSON字符串{expression}) / leave_room / reconnect_game(JSON字符串) / pong
  *   服务端 → 客户端: room_list / room_created / joined_room / room_update /
@@ -26,10 +26,28 @@
 const http = require('http');
 const crypto = require('crypto');
 const { Server } = require('socket.io');
+const jwt = require('jsonwebtoken');
+const { isJtiRevoked } = require('./services/sessionService');
+const { consumeTicket } = require('./services/wsTicketService');
 require('dotenv').config();
+
+// 进程启动即初始化数据库连接池：wsTicketService/sessionService 直接使用 getDb()，
+// 而 pool 是懒初始化的——若不在此显式初始化，首个握手连接会拿到 null 导致进程崩溃
+require('./database/pool').initDatabase();
 
 const SIO_PORT = Number(process.env.SOCKETIO_PORT || 9092);
 const SIO_BIND_HOST = process.env.SOCKETIO_BIND_HOST || process.env.SOCKETIO_HOST || '127.0.0.1';
+
+// CORS 允许来源：从 ALLOWED_ORIGINS（逗号分隔）读取；未配置时回退本机开发来源列表，
+// 不再使用 '*'。原生 App 客户端不带 Origin 头，不受白名单影响。
+const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
+const DEFAULT_ORIGINS = [
+  'http://localhost:9090', 'http://127.0.0.1:9090',
+  'http://localhost:5173', 'http://127.0.0.1:5173',
+];
 
 const server = http.createServer((req, res) => {
   // 本进程只服务 socket.io；普通 HTTP 请求返回 426
@@ -38,7 +56,7 @@ const server = http.createServer((req, res) => {
 });
 
 const io = new Server(server, {
-  cors: { origin: '*', methods: ['GET', 'POST'] },
+  cors: { origin: ALLOWED_ORIGINS.length ? ALLOWED_ORIGINS : DEFAULT_ORIGINS, methods: ['GET', 'POST'] },
   allowEIO3: true, // 兼容旧版 engine.io 客户端
   pingInterval: 25000,
   pingTimeout: 20000,
@@ -188,6 +206,8 @@ function checkGuandanStart(room) {
 }
 
 function startGuandanGame(room) {
+  // 等待阶段玩家离开/撞座会导致 seat 与数组下标错位（回合调度按下标取玩家），开局前统一重排
+  room.players.forEach((p, i) => { p.seat = i; });
   // 空位用机器人补齐，保证 4 人开局
   while (room.players.length < 4) {
     room.players.push({
@@ -232,7 +252,11 @@ function guandanTick(room) {
     emitToGuandanPlayer(room, p, 'timer_update', { timeRemaining: remaining });
   }
   if (remaining <= 0) {
-    // 超时自动不出
+    // 超时：手牌为空的座位直接结算，否则自动不出
+    if (!game.hands[game.currentSeat].length) {
+      guandanGameOver(room, game.currentSeat);
+      return;
+    }
     guandanPass(room, game.currentSeat, true);
   }
 }
@@ -256,11 +280,82 @@ function scheduleGuandanTurn(room) {
 
 const cardValue = (c) => c.rank; // 2..14, 小王16, 大王17
 
+// ============================== 掼蛋牌型与压牌校验 ==============================
+// 本实现无级牌/逢人配机制（levelRank 固定 2，不参与牌型），
+// 按自然点数判型：2<3<...<K<A（A 可作 1 组 A2345），小王16<大王17。
+
+/** 判定一手牌的牌型；非法组合返回 null。返回 {type, size, rank}，rank 为比较用点数 */
+function classifyGuandanPlay(cards) {
+  const n = cards.length;
+  if (!n) return null;
+  const counts = new Map();
+  for (const c of cards) {
+    const v = Number(c.rank);
+    const ok = (v >= 2 && v <= 14) || (c.isJoker && (v === 16 || v === 17));
+    if (!ok) return null;
+    counts.set(v, (counts.get(v) || 0) + 1);
+  }
+  const uniq = [...counts.keys()].sort((a, b) => a - b);
+  const maxCount = Math.max(...counts.values());
+
+  // 天王炸：2 小王 + 2 大王
+  if (n === 4 && uniq.length === 2 && uniq[0] === 16 && uniq[1] === 17 &&
+      counts.get(16) === 2 && counts.get(17) === 2) {
+    return { type: 'four_jokers', size: 4, rank: 100 };
+  }
+  // 炸弹：4 张及以上同点
+  if (uniq.length === 1 && n >= 4) return { type: 'bomb', size: n, rank: uniq[0] };
+  // 单张 / 对子 / 三张
+  if (n === 1) return { type: 'single', size: 1, rank: uniq[0] };
+  if (n === 2 && uniq.length === 1) return { type: 'pair', size: 2, rank: uniq[0] };
+  if (n === 3 && uniq.length === 1) return { type: 'triple', size: 3, rank: uniq[0] };
+  // 顺子 / 同花顺（5 张连续单张，不含王；A 可作 1）
+  if (n === 5 && maxCount === 1 && uniq.every((v) => v <= 14)) {
+    let top = null;
+    if (uniq[4] - uniq[0] === 4) top = uniq[4];
+    else if (String(uniq) === '2,3,4,5,14') top = 5; // A2345
+    if (top != null) {
+      const suits = new Set(cards.map((c) => c.suit));
+      return suits.size === 1
+        ? { type: 'straight_flush', size: 5, rank: top }
+        : { type: 'straight', size: 5, rank: top };
+    }
+  }
+  // 连对（3 组连续对子）/ 三顺钢板（2 组连续三张），A 不跨界
+  if (n === 6 && uniq.length === 3 && maxCount === 2 &&
+      uniq.every((v) => v <= 14) && uniq[2] - uniq[0] === 2) {
+    return { type: 'pair_straight', size: 6, rank: uniq[2] };
+  }
+  if (n === 6 && uniq.length === 2 && maxCount === 3 &&
+      uniq.every((v) => v <= 14) && uniq[1] - uniq[0] === 1) {
+    return { type: 'triple_straight', size: 6, rank: uniq[1] };
+  }
+  return null;
+}
+
+/** a 能否压过 b（均为 classifyGuandanPlay 的返回值） */
+function guandanCanBeat(a, b) {
+  if (a.type === 'four_jokers') return true;
+  if (b.type === 'four_jokers') return false;
+  if (a.type === 'straight_flush') return b.type === 'straight_flush' ? a.rank > b.rank : true;
+  if (b.type === 'straight_flush') return false;
+  if (a.type === 'bomb') {
+    if (b.type !== 'bomb') return true; // 炸弹压一切普通牌型
+    return a.size !== b.size ? a.size > b.size : a.rank > b.rank; // 长炸压短炸，同长比点
+  }
+  if (b.type === 'bomb') return false;
+  return a.type === b.type && a.size === b.size && a.rank > b.rank;
+}
+
 function guandanBotPlay(room) {
   const game = room.game;
   const seat = game.currentSeat;
   const hand = game.hands[seat];
-  if (!hand.length) return;
+  if (!hand.length) {
+    // 手牌已空却仍轮到该座位（如托管交接时序问题）：按"出完牌"结算，避免回合卡死
+    guandanGameOver(room, seat);
+    return;
+  }
 
   let play = null;
   const mustLead = !game.lastPlay || game.lastPlaySeat === seat;
@@ -342,6 +437,12 @@ function guandanGameOver(room, finishSeat) {
   room.game = null;
   // 机器人清场，真人取消准备
   room.players = room.players.filter((p) => !p.isBot);
+  if (room.players.length === 0) {
+    // 全员托管/离开后局终：回收空房间，防僵尸房泄漏
+    guandanRooms.delete(room.id);
+    broadcastGuandanLobby();
+    return;
+  }
   room.players.forEach((p) => { p.ready = false; });
   broadcastGuandanRoom(room);
   broadcastGuandanLobby();
@@ -361,6 +462,8 @@ function guandanRemovePlayer(socket, notifyDisconnect) {
     leaving.socketId = null;
     leaving.isBot = true;
     leaving.nickname += '(托管)';
+    // 主动离开（leave_room/换房）标记 left，重连接管时跳过；被动掉线（断网）仍可接管
+    if (!notifyDisconnect) leaving.left = true;
     if (notifyDisconnect) {
       for (const p of guandanHumans(room)) {
         const sock = io.sockets.sockets.get(p.socketId);
@@ -382,6 +485,13 @@ function guandanRemovePlayer(socket, notifyDisconnect) {
   socket.leave(roomId);
   socket.data.roomId = null;
   broadcastGuandanLobby();
+}
+
+// 最小空闲座位：玩家离开后 seat 不重排，直接用 players.length 会撞座
+function guandanFreeSeat(room) {
+  const used = new Set(room.players.map((p) => p.seat));
+  for (let s = 0; s < 4; s++) if (!used.has(s)) return s;
+  return room.players.length;
 }
 
 function handleGuandan(socket) {
@@ -414,7 +524,7 @@ function handleGuandan(socket) {
       if (room.players.length >= 2) return;
       room.players.push({
         socketId: null, isBot: true, userId: `bot-${room.id}`,
-        nickname: '机器人·蛋仔', ready: true, seat: room.players.length,
+        nickname: '机器人·蛋仔', ready: true, seat: guandanFreeSeat(room),
       });
       broadcastGuandanRoom(room);
       broadcastGuandanLobby();
@@ -434,7 +544,7 @@ function handleGuandan(socket) {
     if (room.status !== 'waiting') return socket.emit('error', { message: '房间已开始游戏' });
     if (room.players.length >= 4) return socket.emit('error', { message: '房间已满' });
     if (socket.data.roomId) guandanRemovePlayer(socket, false);
-    const seat = room.players.length;
+    const seat = guandanFreeSeat(room);
     room.players.push({
       socketId: socket.id, isBot: false, userId: socket.data.userId,
       nickname: socket.data.username, ready: false, seat,
@@ -462,14 +572,42 @@ function handleGuandan(socket) {
     const room = guandanRooms.get(socket.data.roomId);
     if (!room || room.status !== 'playing' || !room.game) return;
     const me = findGuandanPlayer(room, socket);
-    if (!me || room.game.currentSeat !== me.seat) return;
+    if (!me || room.game.currentSeat !== me.seat) {
+      return socket.emit('error', { message: '还没轮到你出牌' });
+    }
     const cards = Array.isArray(parsePayload(data).cards) ? parsePayload(data).cards : [];
     if (!cards.length) return;
-    guandanPlay(room, me.seat, cards.map((c) => ({
+    const normalized = cards.map((c) => ({
       suit: String(c.suit || 'spade').toLowerCase(), // 客户端发的是枚举名（SPADE），牌组为小写
       rank: Number(c.rank) || 2,
       isJoker: !!c.isJoker,
-    })));
+    }));
+    // 服务端校验：出的牌必须是该座位手牌的多重集子集，防止伪造手牌出牌
+    const have = new Map();
+    for (const h of room.game.hands[me.seat]) {
+      const key = `${h.suit}-${h.rank}`;
+      have.set(key, (have.get(key) || 0) + 1);
+    }
+    for (const c of normalized) {
+      const key = `${c.suit}-${c.rank}`;
+      const left = (have.get(key) || 0) - 1;
+      if (left < 0) return socket.emit('error', { message: '出牌被拒：牌不在手牌中' });
+      have.set(key, left);
+    }
+    // 牌型校验：必须是合法掼蛋牌型，防任意组合出牌作弊
+    const play = classifyGuandanPlay(normalized);
+    if (!play) return socket.emit('error', { message: '出牌被拒：不是合法牌型' });
+    // 压牌校验：跟牌必须压过桌面现牌（领出免验）
+    const g = room.game;
+    const mustLead = !g.lastPlay || g.lastPlaySeat === me.seat;
+    if (!mustLead) {
+      const last = classifyGuandanPlay(g.lastPlay);
+      // 桌面牌型判不出来（修复前开局的历史对局）则不拦截，避免卡死
+      if (last && !guandanCanBeat(play, last)) {
+        return socket.emit('error', { message: '出牌被拒：管不上当前的牌' });
+      }
+    }
+    guandanPlay(room, me.seat, normalized);
   });
 
   socket.on('pass_turn', () => {
@@ -508,17 +646,25 @@ function handleGuandan(socket) {
       me.socketId = socket.id;
       me.isBot = false;
     } else {
+      // 重连者不在房间名单中：需有空座才可加入，防止 seat 越界（掼蛋固定 4 座）
+      if (room.players.length >= 4) {
+        return socket.emit('reconnect_failed', { message: '房间已满，无法加入' });
+      }
+      const seat = guandanFreeSeat(room);
+      if (seat >= 4) {
+        return socket.emit('reconnect_failed', { message: '房间座位已满，无法加入' });
+      }
       room.players.push({
         socketId: socket.id, isBot: false, userId: socket.data.userId,
-        nickname: socket.data.username, ready: true, seat: room.players.length,
+        nickname: socket.data.username, ready: true, seat,
       });
     }
     socket.join(room.id);
     socket.data.roomId = room.id;
-    const seat = me ? me.seat : room.players[room.players.length - 1].seat;
-    socket.emit('reconnected', guandanRoomView(room, seat));
+    const mySeat = me ? me.seat : room.players[room.players.length - 1].seat;
+    socket.emit('reconnected', guandanRoomView(room, mySeat));
     if (room.status === 'playing' && room.game) {
-      socket.emit('game_update', guandanGameStatePayload(room, seat));
+      socket.emit('game_update', guandanGameStatePayload(room, mySeat));
     }
   });
 }
@@ -527,8 +673,14 @@ function handleGuandan(socket) {
 // 同一 userId 的新连接应恢复其座位与对局状态）
 function guandanReattachByUserId(socket) {
   for (const room of guandanRooms.values()) {
-    const me = room.players.find((p) => p.userId === socket.data.userId);
+    // 仅对局进行中的房间才自动接管（房间页→游戏页/断线重连都发生在 playing 阶段）；
+    // 结算后房间回到 waiting，此时返回大厅的新连接不应被自动拉回房间，否则无法回大厅
+    if (room.status !== 'playing') continue;
+    const me = room.players.find((p) => p.userId === socket.data.userId && !p.left);
     if (!me) continue;
+    // 旧连接仍存活时不抢座位：正常交接由游戏页显式 reconnect_game 完成，
+    // 避免大厅/房间页的新连接把活动座位抢走造成双方状态错乱
+    if (me.socketId && io.sockets.sockets.has(me.socketId)) continue;
     me.socketId = socket.id;
     me.isBot = false;
     me.nickname = me.nickname.replace('(托管)', ''); // 掉线托管时加的后缀，回归后去掉
@@ -833,6 +985,12 @@ function game24EndGame(room) {
   room.status = 'waiting';
   room.game = null;
   room.players = room.players.filter((p) => !p.isBot);
+  if (room.players.length === 0) {
+    // 无真人剩余：回收空房间（掉线未重连者由空闲清扫兜底，见文末 TTL sweep）
+    game24Rooms.delete(room.id);
+    broadcastGame24Lobby();
+    return;
+  }
   room.players.forEach((p) => { p.ready = false; p.score = 0; });
   broadcastGame24Room(room);
   broadcastGame24Lobby();
@@ -961,6 +1119,10 @@ function handleGame24(socket) {
     if (me) {
       me.socketId = socket.id;
     } else {
+      // 重连者不在名单中：满员拒绝，防止越过 4 人上限（与 join_room、掼蛋 reconnect 一致）
+      if (room.players.length >= 4) {
+        return socket.emit('reconnect_failed', { message: '房间已满，无法加入' });
+      }
       room.players.push({
         socketId: socket.id, isBot: false, userId: socket.data.userId,
         username: socket.data.username, ready: false, isHost: false, score: 0,
@@ -982,6 +1144,8 @@ function game24ReattachByUserId(socket) {
   for (const room of game24Rooms.values()) {
     const me = room.players.find((p) => !p.isBot && p.userId === socket.data.userId);
     if (!me) continue;
+    // 旧连接仍存活时不抢座位（对齐掼蛋 reattach），避免大厅/房间页新连接抢走活动座位
+    if (me.socketId && io.sockets.sockets.has(me.socketId)) continue;
     me.socketId = socket.id;
     socket.join(room.id);
     socket.data.roomId = room.id;
@@ -997,15 +1161,69 @@ function game24ReattachByUserId(socket) {
 
 // ============================== 连接入口 ==============================
 
-io.on('connection', (socket) => {
+io.on('connection', async (socket) => {
   const auth = socket.handshake.auth || {};
-  const isGame24 = auth.gameType === 'game24';
+  // 部分客户端库（如 socket.io-client-swift）不支持 auth 握手载荷，允许 query 参数兜底：
+  // query 携带的同样只是 30s 一次性 ticket（不含长效 JWT），与象棋原生 WS 方案一致
+  const query = socket.handshake.query || {};
+  // 握手鉴权：优先一次性 ticket（POST /api/v1/auth/ws-ticket 换取，避免长效 JWT 进日志），
+  // 兼容存量 auth.token（JWT，与 HTTP 层同一密钥）；自报 userId 必须与凭证内一致，
+  // 防止匿名/伪造身份直接进入房间或接管他人座位
+  const ticket = String(auth.ticket || query.ticket || '');
+  const token = String(auth.token || '');
+  let uid;
+  let nickname = '';
+  let jti = null;
+  if (ticket) {
+    const t = await consumeTicket(ticket);
+    if (!t) {
+      socket.emit('error', { message: '鉴权失败：ticket 无效、已过期或已使用' });
+      socket.disconnect(true);
+      return;
+    }
+    uid = String(t.userId);
+    jti = t.jti || null;
+  } else if (token) {
+    let decoded;
+    try {
+      decoded = jwt.verify(token, process.env.JWT_SECRET);
+    } catch (e) {
+      socket.emit('error', { message: '鉴权失败：登录凭证无效或已过期' });
+      socket.disconnect(true);
+      return;
+    }
+    uid = String(decoded.userId);
+    nickname = decoded.nickname || '';
+    jti = decoded.jti || null;
+  } else {
+    socket.emit('error', { message: '鉴权失败：缺少登录凭证' });
+    socket.disconnect(true);
+    return;
+  }
+  if (String(auth.userId || query.userId || '') !== uid) {
+    socket.emit('error', { message: '鉴权失败：用户身份与登录凭证不一致' });
+    socket.disconnect(true);
+    return;
+  }
+  // 会话撤销：被踢/改密后的 jti 不得再连实时服务（与 HTTP 层 authenticateToken 一致）。
+  // 异步查库不阻塞连接建立；查库失败不拒绝（凭证已验签，HTTP 层仍强制黑名单）
+  if (jti) {
+    isJtiRevoked(jti)
+      .then((revoked) => {
+        if (revoked) {
+          socket.emit('error', { message: '登录已失效，请重新登录' });
+          socket.disconnect(true);
+        }
+      })
+      .catch(() => {});
+  }
+  const isGame24 = (auth.gameType || query.gameType) === 'game24';
   socket.data.gameType = isGame24 ? 'game24' : 'guandan';
-  socket.data.userId = String(auth.userId || `anon-${socket.id.slice(0, 8)}`);
-  socket.data.username = String(auth.username || `玩家${Math.floor(1000 + Math.random() * 9000)}`);
+  socket.data.userId = uid;
+  socket.data.username = String(nickname || auth.username || query.username || `玩家${Math.floor(1000 + Math.random() * 9000)}`);
   socket.data.roomId = null;
 
-  console.log(`[socket.io] 连接 ${socket.id} gameType=${socket.data.gameType} user=${socket.data.username} transport=${socket.conn.transport.name}`);
+  console.log(`[socket.io] 连接 ${socket.id} gameType=${socket.data.gameType} uid=${socket.data.userId} user=${socket.data.username} transport=${socket.conn.transport.name}`);
 
   socket.on('pong', () => { /* 应用层心跳回应，连接本身由 engine.io 保活 */ });
 
@@ -1025,6 +1243,38 @@ io.on('connection', (socket) => {
     else guandanRemovePlayer(socket, true);
   });
 });
+
+// ── 空闲房间 TTL 清扫 ──
+// 真人连接全部消失（掉线托管后未重连/页面关闭）超过 2 分钟的房间回收，
+// 窗口期内仍允许 reconnect_game / reattach 接管，不影响正常断线重连
+const ROOM_IDLE_TTL_MS = 120000;
+setInterval(() => {
+  const now = Date.now();
+  const sweep = (roomsMap, stopGame, lobbyBroadcast) => {
+    for (const [roomId, room] of roomsMap) {
+      const hasLive = room.players.some(
+        (p) => p.socketId && io.sockets.sockets.has(p.socketId)
+      );
+      if (hasLive) { room.idleSince = 0; continue; }
+      if (!room.idleSince) { room.idleSince = now; continue; }
+      if (now - room.idleSince >= ROOM_IDLE_TTL_MS) {
+        stopGame(room);
+        roomsMap.delete(roomId);
+        console.log(`[socket.io] 回收空闲房间 ${roomId}`);
+        lobbyBroadcast();
+      }
+    }
+  };
+  sweep(guandanRooms, (room) => {
+    if (room.game && room.game.timer) clearInterval(room.game.timer);
+  }, broadcastGuandanLobby);
+  sweep(game24Rooms, (room) => {
+    if (room.game) {
+      if (room.game.timer) clearInterval(room.game.timer);
+      if (room.game.botTimer) clearTimeout(room.game.botTimer);
+    }
+  }, broadcastGame24Lobby);
+}, 60000).unref();
 
 server.listen(SIO_PORT, SIO_BIND_HOST, () => {
   console.log(`🎴 掼蛋/24点 socket.io 进程已启动: bind=${SIO_BIND_HOST}:${SIO_PORT} path=/socket.io`);

@@ -35,7 +35,27 @@ if (cluster.isPrimary) {
     birth.set(worker.process.pid, Date.now());
   });
 
+  // 优雅退出：docker stop / PM2 reload 发来的 SIGTERM 只到 master，
+  // 必须显式转发给每个 worker（worker 自身有优雅退出逻辑），
+  // 并停掉重启逻辑，否则 worker 被杀后会被当作异常退出重新 fork
+  let shuttingDown = false;
+  for (const sig of ['SIGTERM', 'SIGINT']) {
+    process.on(sig, () => {
+      if (shuttingDown) return;
+      shuttingDown = true;
+      const workers = Object.values(cluster.workers || {});
+      console.log(`收到 ${sig}，转发给 ${workers.length} 个 worker 优雅退出`);
+      for (const w of workers) w.process.kill('SIGTERM');
+      // 兜底：15s 后仍未退出的 worker 强制回收，master 退出
+      setTimeout(() => {
+        for (const w of Object.values(cluster.workers || {})) w.process.kill('SIGKILL');
+        process.exit(0);
+      }, 15000);
+    });
+  }
+
   cluster.on('exit', (worker, code, signal) => {
+    if (shuttingDown) return; // 关停期间的 worker 退出不视为故障
     const pid = worker.process.pid;
     const lifetime = Date.now() - (birth.get(pid) || 0);
     birth.delete(pid);

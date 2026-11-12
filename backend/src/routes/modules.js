@@ -44,8 +44,8 @@ router.get('/', async (req, res) => {
   }
 });
 
-// 获取模块详情
-router.get('/:id', async (req, res) => {
+// 获取模块详情（限定数字 id：防止遮蔽后注册的 GET /installed）
+router.get('/:id(\\d+)', async (req, res) => {
   try {
     const moduleId = req.params.id;
 
@@ -127,10 +127,22 @@ router.post('/', authenticateToken, requireAdmin, [
 });
 
 // 更新模块（管理员）
-router.put('/:id', authenticateToken, requireAdmin, async (req, res) => {
+router.put('/:id', authenticateToken, requireAdmin, [
+  body('moduleType').optional().isIn(['health', 'game', 'tool', 'social']).withMessage('moduleType 无效'),
+  body('status').optional().isIn([0, 1, '0', '1']).withMessage('status 必须是 0 或 1'),
+  body('isOfficial').optional().isIn([0, 1, true, false, '0', '1']).withMessage('isOfficial 必须是 0/1 或布尔值'),
+], async (req, res) => {
   try {
     const moduleId = req.params.id;
     const { moduleName, moduleDesc, moduleIcon, moduleType, version, downloadUrl, packageName, minAppVersion, isOfficial, status } = req.body;
+
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      return res.status(400).json({
+        success: false,
+        message: errors.array()[0].msg
+      });
+    }
 
     const [existing] = await pool.query(
       'SELECT id FROM modules WHERE id = ?',
@@ -379,73 +391,6 @@ router.post('/:id/toggle', authenticateToken, async (req, res) => {
 
   } catch (error) {
     console.error('切换模块状态失败:', error);
-    res.status(500).json({
-      success: false,
-      message: '服务器错误'
-    });
-  }
-});
-
-// ============================================
-// 模块 API 路由注册
-// ============================================
-
-// 获取模块的 API 路由
-router.get('/:id/routes', authenticateToken, requireAdmin, async (req, res) => {
-  try {
-    const moduleId = req.params.id;
-
-    const [routes] = await pool.query(
-      'SELECT * FROM module_routes WHERE moduleId = ? ORDER BY routePath',
-      [moduleId]
-    );
-
-    res.json({
-      success: true,
-      data: routes
-    });
-
-  } catch (error) {
-    console.error('获取模块路由失败:', error);
-    res.status(500).json({
-      success: false,
-      message: '服务器错误'
-    });
-  }
-});
-
-// 注册模块 API 路由
-router.post('/:id/routes', authenticateToken, requireAdmin, [
-  body('routePath').trim().notEmpty().withMessage('routePath 不能为空'),
-  body('routeMethod').isIn(['GET', 'POST', 'PUT', 'DELETE']).withMessage('routeMethod 无效'),
-  body('routeHandler').trim().notEmpty().withMessage('routeHandler 不能为空')
-], async (req, res) => {
-  try {
-    const moduleId = req.params.id;
-    const { routePath, routeMethod, routeHandler, requiresAuth } = req.body;
-
-    const errors = validationResult(req);
-    if (!errors.isEmpty()) {
-      return res.status(400).json({
-        success: false,
-        message: errors.array()[0].msg
-      });
-    }
-
-    const [result] = await pool.query(
-      `INSERT INTO module_routes (moduleId, routePath, routeMethod, routeHandler, requiresAuth) 
-       VALUES (?, ?, ?, ?, ?)`,
-      [moduleId, routePath, routeMethod, routeHandler, requiresAuth !== undefined ? requiresAuth : 1]
-    );
-
-    res.status(201).json({
-      success: true,
-      message: '路由注册成功',
-      data: { id: result.insertId }
-    });
-
-  } catch (error) {
-    console.error('注册路由失败:', error);
     res.status(500).json({
       success: false,
       message: '服务器错误'

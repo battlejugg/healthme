@@ -76,6 +76,21 @@ CREATE TABLE IF NOT EXISTS sleep_records (
 CREATE INDEX IF NOT EXISTS idx_sleep_records_userId ON sleep_records(userId);
 CREATE INDEX IF NOT EXISTS idx_sleep_records_date ON sleep_records(date);
 
+-- 心理健康：情绪记录表
+CREATE TABLE IF NOT EXISTS mood_records (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    userId INTEGER NOT NULL,
+    date DATE NOT NULL,
+    timestamp INTEGER NOT NULL,
+    mood INTEGER NOT NULL,
+    note TEXT DEFAULT '',
+    tags TEXT DEFAULT '',
+    createdAt DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (userId) REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_mood_records_userId ON mood_records(userId);
+CREATE INDEX IF NOT EXISTS idx_mood_records_date ON mood_records(date);
+
 -- 5. 饮食记录表
 CREATE TABLE IF NOT EXISTS taste_records (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -265,19 +280,6 @@ CREATE TABLE IF NOT EXISTS user_modules (
     FOREIGN KEY (moduleId) REFERENCES modules(id) ON DELETE CASCADE
 );
 
--- 17. 模块API路由表
-CREATE TABLE IF NOT EXISTS module_routes (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    moduleId INTEGER NOT NULL,
-    routePath VARCHAR(200) NOT NULL,
-    routeMethod VARCHAR(10) NOT NULL DEFAULT 'GET',
-    routeHandler VARCHAR(200) NOT NULL,
-    requiresAuth INTEGER DEFAULT 1,
-    status INTEGER DEFAULT 1,
-    createdAt DATETIME DEFAULT CURRENT_TIMESTAMP,
-    FOREIGN KEY (moduleId) REFERENCES modules(id) ON DELETE CASCADE
-);
-
 -- 18. 数据同步日志表
 CREATE TABLE IF NOT EXISTS sync_logs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -460,3 +462,13 @@ CREATE TABLE IF NOT EXISTS revoked_tokens (
     revokedAt INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_rt_expires ON revoked_tokens(expiresAt);
+
+-- 30. 好友位置共享（GPS/北斗上报坐标，sharing 控制是否对外可见；与 pool.js 运行时建表一致）
+CREATE TABLE IF NOT EXISTS user_locations (
+    userId INTEGER PRIMARY KEY,
+    lat REAL NOT NULL,
+    lng REAL NOT NULL,
+    accuracy REAL DEFAULT 0,
+    sharing INTEGER DEFAULT 1,
+    updatedAt INTEGER NOT NULL
+);

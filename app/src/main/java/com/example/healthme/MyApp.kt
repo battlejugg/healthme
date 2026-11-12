@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.ComponentCallbacks2
 import coil.ImageLoader
 import coil.ImageLoaderFactory
-import com.example.healthme.auth.AdminAuthMiddleware
 import com.google.android.play.core.splitcompat.SplitCompatApplication
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -34,8 +33,6 @@ class MyApp : SplitCompatApplication(), ImageLoaderFactory {
         // 初始化服务器配置（默认地址由构建类型决定：debug=局域网，release=正式域名）
         ServerConfig.initialize(context)
         
-        // 初始化管理员鉴权中间件
-        AdminAuthMiddleware.initialize(context)
         // 初始化后端 token 存储
         com.example.healthme.auth.TokenStore.initialize(context)
         

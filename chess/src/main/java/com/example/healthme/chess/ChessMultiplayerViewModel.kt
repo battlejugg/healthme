@@ -13,6 +13,7 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -378,6 +379,9 @@ class ChessWebSocketManager {
     private lateinit var onEvent: (ChessWsEventPayload) -> Unit
     private var manualClose = false
     private var reconnectAttempts = 0
+    private val ticketScope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.Dispatchers.IO + kotlinx.coroutines.SupervisorJob()
+    )
 
     @Volatile
     var isConnected = false
@@ -388,18 +392,39 @@ class ChessWebSocketManager {
         this.playerId = playerId
         this.onEvent = onEvent
         manualClose = false
-        openSocket()
+        openSocketWithTicket()
     }
 
-    private fun openSocket() {
-        // http(s) 服务器地址转换为 ws(s)，路径: /ws/chess/{roomId}?playerId={playerId}
+    /**
+     * 每次建连/重连前换取一次性 ticket（30s 有效、单次消费）：
+     * JWT 不进 URL/日志，ticket 即使出现在 query 也无法重放。
+     * 取票被拒（如未登录）不自动重试；网络不可达则按退避重连。
+     */
+    private fun openSocketWithTicket() {
+        ticketScope.launch {
+            when (val r = com.example.healthme.ApiClient.fetchWsTicket()) {
+                is com.example.healthme.ApiResult.Success -> openSocket(r.data)
+                is com.example.healthme.ApiResult.Rejected ->
+                    mainHandler.post { onEvent(ChessWsEventPayload(ChessWsEvent.ERROR, message = r.message)) }
+                com.example.healthme.ApiResult.Unreachable -> {
+                    mainHandler.post {
+                        onEvent(ChessWsEventPayload(ChessWsEvent.ERROR, message = "无法获取连接凭证，请检查网络"))
+                    }
+                    if (!manualClose) scheduleReconnect()
+                }
+            }
+        }
+    }
+
+    private fun openSocket(ticket: String) {
+        // http(s) 服务器地址转换为 ws(s)，路径: /ws/chess/{roomId}?playerId={playerId}&ticket={ticket}
         // 地址由 ServerConfig 统一提供（debug=局域网，release=正式域名），房间状态在单实例内存中，必须固定同一实例
         val wsBase = com.example.healthme.ServerConfig.getPrimaryServerUrl()
             .replaceFirst("https://", "wss://")
             .replaceFirst("http://", "ws://")
             .trimEnd('/')
-        val url = "$wsBase/ws/chess/$roomId?playerId=${Uri.encode(playerId)}"
-        Log.d(TAG, "连接 WebSocket: $url")
+        val url = "$wsBase/ws/chess/$roomId?playerId=${Uri.encode(playerId)}&ticket=${Uri.encode(ticket)}"
+        Log.d(TAG, "连接 WebSocket: $wsBase/ws/chess/$roomId?playerId=***&ticket=***")
 
         val request = Request.Builder().url(url).build()
         webSocket = client.newWebSocket(request, object : WebSocketListener() {
@@ -461,7 +486,8 @@ class ChessWebSocketManager {
         reconnectAttempts++
         Log.i(TAG, "第 $reconnectAttempts 次重连将在 ${delay}ms 后发起")
         mainHandler.postDelayed({
-            if (!manualClose && !isConnected) openSocket()
+            // 旧 ticket 已消费/过期，重连必须重新取票
+            if (!manualClose && !isConnected) openSocketWithTicket()
         }, delay)
     }
 

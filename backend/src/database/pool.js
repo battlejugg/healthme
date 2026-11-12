@@ -29,6 +29,16 @@ function initDatabase() {
   db.pragma('foreign_keys = ON');
   db.pragma('busy_timeout = 5000');
   db.pragma('synchronous = NORMAL');
+  // 好友位置共享表（GPS/北斗上报坐标，sharing 控制是否对外可见）
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS user_locations (
+      userId INTEGER PRIMARY KEY,
+      lat REAL NOT NULL,
+      lng REAL NOT NULL,
+      accuracy REAL DEFAULT 0,
+      sharing INTEGER DEFAULT 1,
+      updatedAt INTEGER NOT NULL
+    )`);
   console.log('✅ 数据库连接成功（better-sqlite3 / WAL）');
   return db;
 }
@@ -70,18 +80,11 @@ const pool = {
         return [{ insertId: Number(info.lastInsertRowid), affectedRows: info.changes }, []];
       }
     } catch (error) {
+      // 参数可能含密码哈希/验证码等敏感值，只记录 SQL 与错误信息，不打印参数
       console.error('SQL 执行错误:', error.message);
       console.error('SQL:', sql);
-      console.error('参数:', params);
       throw error;
     }
-  },
-
-  getConnection: async () => {
-    return {
-      release: () => {},
-      query: pool.query
-    };
   }
 };
 

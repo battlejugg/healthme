@@ -20,13 +20,22 @@ function getProvider() {
 
   if (!provider) {
     console.warn(`⚠️ 未知 SMS_PROVIDER="${name}"，回退 devConsole`);
-    return devConsole;
+    return failoverOrThrow(name);
   }
   if (!provider.isConfigured()) {
     console.warn(`⚠️ SMS_PROVIDER="${name}" 配置不齐全，回退 devConsole`);
-    return devConsole;
+    return failoverOrThrow(name);
   }
   return provider;
+}
+
+// 非预期回退（配置错误）在生产环境直接拒绝发送，避免验证码只进日志而无人感知；
+// 显式配置 SMS_PROVIDER=devConsole 属主动开发行为，不受此限制
+function failoverOrThrow(name) {
+  if (process.env.NODE_ENV === 'production' && name !== 'devConsole') {
+    throw new Error(`SMS_PROVIDER="${name}" 在生产环境配置不可用，已拒绝发送（请检查厂商密钥配置）`);
+  }
+  return devConsole;
 }
 
 /**

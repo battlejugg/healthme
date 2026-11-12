@@ -9,12 +9,16 @@
  * 多 cluster worker 共享 SQLite 文件，黑名单必须落库（不能内存 Map）。
  * tokenExpiresAt 存 JWT exp 毫秒，踢出时按自然过期时间入黑名单，过期行由 pruneExpired 清理。
  */
-const { pool } = require('../database/pool');
+const { pool, getDb } = require('../database/pool');
 
-let tableReady = false;
+// JWT 最长会话期兜底（与 auth.js 签发默认 expiresIn '7d' 对齐）：
+// tokenExpiresAt 缺失时若按 0 入黑名单，pruneExpired 会立即清掉该行导致被踢 token 复活
+const MAX_SESSION_MS = 7 * 24 * 3600 * 1000;
 
-async function ensureTables() {
-  if (tableReady) return;
+// single-flight：并发请求共享同一次建表 Promise，避免冷启动并发初始化竞态
+let initPromise = null;
+
+async function initTables() {
   await pool.query(`
     CREATE TABLE IF NOT EXISTS login_devices (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -50,10 +54,22 @@ async function ensureTables() {
     "SELECT name FROM pragma_table_info('users')"
   );
   if (!userCols.some((c) => c.name === 'isDeleted')) {
-    await pool.query('ALTER TABLE users ADD COLUMN isDeleted INTEGER DEFAULT 0');
+    try {
+      await pool.query('ALTER TABLE users ADD COLUMN isDeleted INTEGER DEFAULT 0');
+    } catch {
+      // 跨进程并发：另一 worker 已补列，duplicate column 可安全忽略
+    }
   }
+}
 
-  tableReady = true;
+function ensureTables() {
+  if (!initPromise) {
+    initPromise = initTables().catch((err) => {
+      initPromise = null; // 失败后允许下次请求重试
+      throw err;
+    });
+  }
+  return initPromise;
 }
 
 /** jti 是否已被撤销（authenticateToken 每请求调用；jti 为主键，单行索引查） */
@@ -65,36 +81,43 @@ async function isJtiRevoked(jti) {
   return rows.length > 0;
 }
 
-/** 撤销单个 jti 并清空对应设备行的活跃标记（幂等） */
+/** 撤销单个 jti 并清空对应设备行的活跃标记（幂等）。
+ *  两步写同事务（immediate 持写锁），避免半途失败造成黑名单与活跃标记不一致 */
 async function revokeJti(jti, userId, expiresAt) {
   if (!jti) return;
-  await pool.query(
-    'INSERT OR IGNORE INTO revoked_tokens (jti, userId, expiresAt, revokedAt) VALUES (?, ?, ?, ?)',
-    [jti, userId, expiresAt || 0, Date.now()]
-  );
-  await pool.query(
-    "UPDATE login_devices SET currentJti = '' WHERE userId = ? AND currentJti = ?",
-    [userId, jti]
-  );
+  const exp = expiresAt > 0 ? expiresAt : Date.now() + MAX_SESSION_MS;
+  const db = getDb();
+  db.transaction(() => {
+    db.prepare(
+      'INSERT OR IGNORE INTO revoked_tokens (jti, userId, expiresAt, revokedAt) VALUES (?, ?, ?, ?)'
+    ).run(jti, userId, exp, Date.now());
+    db.prepare(
+      "UPDATE login_devices SET currentJti = '' WHERE userId = ? AND currentJti = ?"
+    ).run(userId, jti);
+  }).immediate();
 }
 
-/** 撤销某用户全部活跃会话（改密/注销时调用，含当前设备） */
+/** 撤销某用户全部活跃会话（改密/注销时调用，含当前设备）。
+ *  SELECT→批量 INSERT→UPDATE 必须整体原子：否则窗口期内新登录的 jti
+ *  会被最后的 UPDATE 清空 currentJti 却没进黑名单，改密后旧会话复活 */
 async function revokeAllForUser(userId) {
-  const [rows] = await pool.query(
-    "SELECT currentJti, tokenExpiresAt FROM login_devices WHERE userId = ? AND currentJti != ''",
-    [userId]
-  );
-  const now = Date.now();
-  for (const r of rows) {
-    await pool.query(
-      'INSERT OR IGNORE INTO revoked_tokens (jti, userId, expiresAt, revokedAt) VALUES (?, ?, ?, ?)',
-      [r.currentJti, userId, r.tokenExpiresAt || 0, now]
+  const db = getDb();
+  db.transaction(() => {
+    const rows = db.prepare(
+      "SELECT currentJti, tokenExpiresAt FROM login_devices WHERE userId = ? AND currentJti != ''"
+    ).all(userId);
+    const now = Date.now();
+    const ins = db.prepare(
+      'INSERT OR IGNORE INTO revoked_tokens (jti, userId, expiresAt, revokedAt) VALUES (?, ?, ?, ?)'
     );
-  }
-  await pool.query(
-    "UPDATE login_devices SET currentJti = '' WHERE userId = ? AND currentJti != ''",
-    [userId]
-  );
+    for (const r of rows) {
+      // tokenExpiresAt 缺失（旧数据/注册路径）按最大会话期兜底，防被立即 prune 后 token 复活
+      ins.run(r.currentJti, userId, r.tokenExpiresAt > 0 ? r.tokenExpiresAt : now + MAX_SESSION_MS, now);
+    }
+    db.prepare(
+      "UPDATE login_devices SET currentJti = '' WHERE userId = ? AND currentJti != ''"
+    ).run(userId);
+  }).immediate();
 }
 
 /** 登录成功后记录/更新设备行 */

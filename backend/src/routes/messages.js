@@ -1,6 +1,7 @@
 const express = require('express');
 const { query, param, body, validationResult } = require('express-validator');
 const { pool, getDb } = require('../database/pool');
+const { localTodayStr, toLocalDateStr } = require('../utils/localDate');
 const { authenticateToken } = require('../middleware/auth');
 const {
   ensureTables,
@@ -46,8 +47,9 @@ router.get('/', [
     const db = getDb();
     const [users] = await pool.query('SELECT createdAt FROM users WHERE id = ?', [userId]);
     if (users.length > 0) {
-      const today = new Date().toISOString().slice(0, 10);
-      ensureAnniversaryMessage(db, userId, users[0].createdAt, today);
+      const today = localTodayStr();
+      // 注册日期同样换算为本地日，避免 UTC 存储导致周年提醒错一天
+      ensureAnniversaryMessage(db, userId, toLocalDateStr(users[0].createdAt), today);
     }
 
     const [[{ total }]] = await pool.query(

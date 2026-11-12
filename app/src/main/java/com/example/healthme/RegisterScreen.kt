@@ -11,12 +11,29 @@ import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import kotlinx.coroutines.launch
 
+/**
+ * 注册草稿：登录页→注册页的一次性内存传参，
+ * 避免密码进入导航路由（路由会留在返回栈/日志中）。
+ */
+object RegistrationDraft {
+    var phone = ""
+    var password = ""
+
+    fun clear() {
+        phone = ""
+        password = ""
+    }
+}
+
 @Composable
-fun RegisterScreen(navController: NavController, phone: String, loginPassword: String) {
+fun RegisterScreen(navController: NavController, phone: String) {
+    // 密码只从内存草稿读取，且必须与路由手机号匹配（防止直接构造路由绕过登录页注册）
+    val draftValid = remember { RegistrationDraft.phone == phone && RegistrationDraft.password.isNotEmpty() }
+    val loginPassword = remember { if (draftValid) RegistrationDraft.password else "" }
     var username by remember { mutableStateOf("") }
     var userPassword by remember { mutableStateOf("") }
     var codeInput by remember { mutableStateOf("") }
-    var msg by remember { mutableStateOf("") }
+    var msg by remember { mutableStateOf(if (draftValid) "" else "请从登录页发起注册") }
     var countdown by remember { mutableStateOf(0) }
     var codeSent by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(false) }
@@ -88,7 +105,7 @@ fun RegisterScreen(navController: NavController, phone: String, loginPassword: S
                     loading = false
                 }
             },
-            enabled = countdown == 0 && !loading && !captcha.loading && captcha.captchaId.isNotEmpty(),
+            enabled = draftValid && countdown == 0 && !loading && !captcha.loading && captcha.captchaId.isNotEmpty(),
             modifier = Modifier.fillMaxWidth()
         ) { Text(if (countdown == 0) "发送手机验证码" else "重新发送(${countdown}s)") }
         Spacer(Modifier.height(12.dp))
@@ -131,6 +148,7 @@ fun RegisterScreen(navController: NavController, phone: String, loginPassword: S
                                 )
                             )
                             msg = "注册成功"
+                            RegistrationDraft.clear()
                             kotlinx.coroutines.delay(800)
                             navController.popBackStack()
                         }
@@ -140,12 +158,15 @@ fun RegisterScreen(navController: NavController, phone: String, loginPassword: S
                     loading = false
                 }
             },
-            enabled = !loading && codeSent,
+            enabled = draftValid && !loading && codeSent,
             modifier = Modifier.fillMaxWidth()
         ) { Text(if (loading) "注册中..." else "完成注册") }
         Spacer(Modifier.height(12.dp))
         OutlinedButton(
-            onClick = { navController.popBackStack() },
+            onClick = {
+                RegistrationDraft.clear()
+                navController.popBackStack()
+            },
             modifier = Modifier.fillMaxWidth()
         ) { Text("返回登录") }
         if (msg.isNotEmpty()) Text(msg, color = MaterialTheme.colorScheme.error)

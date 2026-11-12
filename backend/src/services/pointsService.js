@@ -6,12 +6,13 @@
  *   balance = clamp( earned + 赠送净额 + 管理员调整净额, 0, POINTS_CAP )
  */
 const { pool, getDb } = require('../database/pool');
+const { LOCAL_DAY_START_SQL } = require('../utils/localDate');
 const cfg = require('../config/pointsConfig');
 
 // 懒建表：老库（schema.sql 仅在 DB_INIT=1 时全量执行）首次访问积分接口时补建
-let tableReady = false;
-async function ensureTables() {
-  if (tableReady) return;
+// single-flight：并发请求共享同一次建表 Promise，避免冷启动并发初始化竞态
+let initPromise = null;
+async function initTables() {
   await pool.query(`
     CREATE TABLE IF NOT EXISTS payment_records (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -62,42 +63,77 @@ async function ensureTables() {
   await pool.query(
     'CREATE INDEX IF NOT EXISTS idx_adjust_user ON points_adjustments(userId, createdAt)'
   );
-  tableReady = true;
+}
+
+function ensureTables() {
+  if (!initPromise) {
+    initPromise = initTables().catch((err) => {
+      initPromise = null; // 失败后允许下次请求重试
+      throw err;
+    });
+  }
+  return initPromise;
+}
+
+// 批量计算多用户积分（4 条聚合查询，消除逐用户 N+1）
+function computePointsBatchSync(db, userIds) {
+  const result = new Map();
+  if (!userIds || userIds.length === 0) return result;
+  const ph = userIds.map(() => '?').join(',');
+  for (const id of userIds) {
+    result.set(id, { earned: 0, netGift: 0, netAdjust: 0, balance: 0, days: 0, paymentPoints: 0, milestonePoints: 0 });
+  }
+
+  const payRows = db
+    .prepare(`SELECT userId, COALESCE(SUM(amount), 0) AS total FROM payment_records WHERE status = 1 AND userId IN (${ph}) GROUP BY userId`)
+    .all(...userIds);
+  for (const r of payRows) {
+    const p = result.get(r.userId);
+    if (p) p.paymentPoints = Math.round(Number(r.total) * cfg.POINTS_PER_YUAN);
+  }
+
+  const userRows = db
+    .prepare(`SELECT id, julianday('now') - julianday(createdAt) AS days FROM users WHERE id IN (${ph})`)
+    .all(...userIds);
+  for (const r of userRows) {
+    const p = result.get(r.id);
+    if (!p) continue;
+    p.days = Math.max(0, Math.floor(Number(r.days)));
+    for (const m of cfg.POINTS_MILESTONES) {
+      if (p.days >= m.days) p.milestonePoints += m.points;
+    }
+  }
+
+  const giftRows = db
+    .prepare(`SELECT fromUserId, toUserId, amount FROM points_ledger WHERE fromUserId IN (${ph}) OR toUserId IN (${ph})`)
+    .all(...userIds, ...userIds);
+  for (const r of giftRows) {
+    const inP = result.get(r.toUserId);
+    if (inP) inP.netGift += Number(r.amount);
+    const outP = result.get(r.fromUserId);
+    if (outP) outP.netGift -= Number(r.amount);
+  }
+
+  const adjRows = db
+    .prepare(`SELECT userId, COALESCE(SUM(delta), 0) AS net FROM points_adjustments WHERE userId IN (${ph}) GROUP BY userId`)
+    .all(...userIds);
+  for (const r of adjRows) {
+    const p = result.get(r.userId);
+    if (p) p.netAdjust = Number(r.net);
+  }
+
+  for (const p of result.values()) {
+    p.earned = Math.min(p.paymentPoints + p.milestonePoints, cfg.POINTS_CAP);
+    p.balance = Math.max(0, Math.min(p.earned + p.netGift + p.netAdjust, cfg.POINTS_CAP));
+  }
+  return result;
 }
 
 // 同步版本：供 better-sqlite3 事务内复用（db.prepare().get()）
 function computePointsSync(db, userId) {
-  const pay = db
-    .prepare('SELECT COALESCE(SUM(amount), 0) AS total FROM payment_records WHERE userId = ? AND status = 1')
-    .get(userId);
-  const paymentPoints = Math.round(Number(pay.total) * cfg.POINTS_PER_YUAN);
-
-  const user = db
-    .prepare("SELECT julianday('now') - julianday(createdAt) AS days FROM users WHERE id = ?")
-    .get(userId);
-  const days = user ? Math.max(0, Math.floor(Number(user.days))) : 0;
-  let milestonePoints = 0;
-  for (const m of cfg.POINTS_MILESTONES) {
-    if (days >= m.days) milestonePoints += m.points;
-  }
-
-  const earned = Math.min(paymentPoints + milestonePoints, cfg.POINTS_CAP);
-
-  const gift = db
-    .prepare(
-      `SELECT COALESCE(SUM(CASE WHEN toUserId = ? THEN amount ELSE -amount END), 0) AS net
-       FROM points_ledger WHERE fromUserId = ? OR toUserId = ?`
-    )
-    .get(userId, userId, userId);
-  const netGift = Number(gift.net);
-
-  const adj = db
-    .prepare('SELECT COALESCE(SUM(delta), 0) AS net FROM points_adjustments WHERE userId = ?')
-    .get(userId);
-  const netAdjust = Number(adj.net);
-
-  const balance = Math.max(0, Math.min(earned + netGift + netAdjust, cfg.POINTS_CAP));
-  return { earned, netGift, netAdjust, balance, days, paymentPoints, milestonePoints };
+  return computePointsBatchSync(db, [userId]).get(userId) || {
+    earned: 0, netGift: 0, netAdjust: 0, balance: 0, days: 0, paymentPoints: 0, milestonePoints: 0,
+  };
 }
 
 async function computePoints(userId) {
@@ -106,7 +142,7 @@ async function computePoints(userId) {
 
 async function sumGiftOutToday(userId) {
   const [rows] = await pool.query(
-    "SELECT COALESCE(SUM(amount), 0) AS s FROM points_ledger WHERE fromUserId = ? AND createdAt >= datetime('now', 'start of day')",
+    `SELECT COALESCE(SUM(amount), 0) AS s FROM points_ledger WHERE fromUserId = ? AND createdAt >= ${LOCAL_DAY_START_SQL}`,
     [userId]
   );
   return Number(rows[0].s);
@@ -115,6 +151,7 @@ async function sumGiftOutToday(userId) {
 module.exports = {
   ensureTables,
   computePointsSync,
+  computePointsBatchSync,
   computePoints,
   sumGiftOutToday,
 };

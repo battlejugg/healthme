@@ -13,7 +13,7 @@
  *   devConsole（开发模式，验证码只写日志）/ aliyun / tencent
  */
 const crypto = require('crypto');
-const { pool } = require('../database/pool');
+const { pool, getDb } = require('../database/pool');
 const { sendSms } = require('../sms');
 const { checkSendCodeGate, logRegistration } = require('./securityService');
 
@@ -25,10 +25,10 @@ const MAX_PER_HOUR_IP = 30;               // 单 IP 每小时上限
 const MAX_VERIFY_ATTEMPTS = 5;            // 单条验证码最大尝试次数
 const PURPOSES = ['register', 'forgot_password'];
 
-let tableReady = false;
+// single-flight：并发请求共享同一次建表 Promise，避免冷启动并发初始化竞态
+let initPromise = null;
 
-async function ensureTable() {
-  if (tableReady) return;
+async function initTables() {
   await pool.query(`
     CREATE TABLE IF NOT EXISTS verification_codes (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -53,11 +53,24 @@ async function ensureTable() {
     "SELECT name FROM pragma_table_info('verification_codes')"
   );
   if (!cols.some((c) => c.name === 'deviceId')) {
-    await pool.query(
-      "ALTER TABLE verification_codes ADD COLUMN deviceId VARCHAR(64) DEFAULT ''"
-    );
+    try {
+      await pool.query(
+        "ALTER TABLE verification_codes ADD COLUMN deviceId VARCHAR(64) DEFAULT ''"
+      );
+    } catch {
+      // 跨进程并发：另一 worker 已补列，duplicate column 可安全忽略
+    }
   }
-  tableReady = true;
+}
+
+function ensureTable() {
+  if (!initPromise) {
+    initPromise = initTables().catch((err) => {
+      initPromise = null; // 失败后允许下次请求重试
+      throw err;
+    });
+  }
+  return initPromise;
 }
 
 function generateCode() {
@@ -107,58 +120,62 @@ async function sendCode(phone, purpose, ip = '', deviceId = '') {
     return { ok: false, message: '该手机号未注册' };
   }
 
-  // 限流 1：60 秒重发间隔
-  const [recent] = await pool.query(
-    'SELECT createdAt FROM verification_codes WHERE phone = ? AND purpose = ? ORDER BY id DESC LIMIT 1',
-    [phone, purpose]
-  );
-  if (recent.length > 0 && now - recent[0].createdAt < RESEND_INTERVAL_MS) {
-    const wait = Math.ceil((RESEND_INTERVAL_MS - (now - recent[0].createdAt)) / 1000);
-    return { ok: false, message: `发送过于频繁，请 ${wait} 秒后重试` };
-  }
-
-  // 限流 2：单手机号每小时上限
-  const [[hourCount]] = await pool.query(
-    'SELECT COUNT(*) AS c FROM verification_codes WHERE phone = ? AND createdAt > ?',
-    [phone, now - 3600 * 1000]
-  );
-  if (Number(hourCount.c) >= MAX_PER_HOUR_PHONE) {
-    return { ok: false, message: '该手机号本小时验证码次数已达上限' };
-  }
-
-  // 限流 3：单手机号每天上限
-  const [[dayCount]] = await pool.query(
-    'SELECT COUNT(*) AS c FROM verification_codes WHERE phone = ? AND createdAt > ?',
-    [phone, now - 24 * 3600 * 1000]
-  );
-  if (Number(dayCount.c) >= MAX_PER_DAY_PHONE) {
-    return { ok: false, message: '该手机号今日验证码次数已达上限' };
-  }
-
-  // 限流 4：单 IP 每小时上限
-  if (ip) {
-    const [[ipCount]] = await pool.query(
-      'SELECT COUNT(*) AS c FROM verification_codes WHERE ip = ? AND createdAt > ?',
-      [ip, now - 3600 * 1000]
-    );
-    if (Number(ipCount.c) >= MAX_PER_HOUR_IP) {
-      return { ok: false, message: '请求过于频繁，请稍后重试' };
+  // 限流检查与写码在同一事务（BEGIN IMMEDIATE）内完成，
+  // 防多请求并发穿过"先查后插"造成限流绕过（短信轰炸）
+  const db = getDb();
+  const issued = db.transaction(() => {
+    // 限流 1：60 秒重发间隔
+    const recent = db.prepare(
+      'SELECT createdAt FROM verification_codes WHERE phone = ? AND purpose = ? ORDER BY id DESC LIMIT 1'
+    ).get(phone, purpose);
+    if (recent && now - Number(recent.createdAt) < RESEND_INTERVAL_MS) {
+      const wait = Math.ceil((RESEND_INTERVAL_MS - (now - Number(recent.createdAt))) / 1000);
+      return { ok: false, message: `发送过于频繁，请 ${wait} 秒后重试` };
     }
-  }
 
-  const code = generateCode();
-  const insertResult = await pool.query(
-    'INSERT INTO verification_codes (phone, purpose, code, attempts, consumed, ip, deviceId, expiresAt, createdAt) VALUES (?, ?, ?, 0, 0, ?, ?, ?, ?)',
-    [phone, purpose, code, ip, String(deviceId || '').slice(0, 64), now + CODE_TTL_MS, now]
-  );
+    // 限流 2：单手机号每小时上限
+    const hourCount = db.prepare(
+      'SELECT COUNT(*) AS c FROM verification_codes WHERE phone = ? AND createdAt > ?'
+    ).get(phone, now - 3600 * 1000);
+    if (Number(hourCount.c) >= MAX_PER_HOUR_PHONE) {
+      return { ok: false, message: '该手机号本小时验证码次数已达上限' };
+    }
+
+    // 限流 3：单手机号每天上限
+    const dayCount = db.prepare(
+      'SELECT COUNT(*) AS c FROM verification_codes WHERE phone = ? AND createdAt > ?'
+    ).get(phone, now - 24 * 3600 * 1000);
+    if (Number(dayCount.c) >= MAX_PER_DAY_PHONE) {
+      return { ok: false, message: '该手机号今日验证码次数已达上限' };
+    }
+
+    // 限流 4：单 IP 每小时上限
+    if (ip) {
+      const ipCount = db.prepare(
+        'SELECT COUNT(*) AS c FROM verification_codes WHERE ip = ? AND createdAt > ?'
+      ).get(ip, now - 3600 * 1000);
+      if (Number(ipCount.c) >= MAX_PER_HOUR_IP) {
+        return { ok: false, message: '请求过于频繁，请稍后重试' };
+      }
+    }
+
+    const code = generateCode();
+    const info = db.prepare(
+      'INSERT INTO verification_codes (phone, purpose, code, attempts, consumed, ip, deviceId, expiresAt, createdAt) VALUES (?, ?, ?, 0, 0, ?, ?, ?, ?)'
+    ).run(phone, purpose, code, ip, String(deviceId || '').slice(0, 64), now + CODE_TTL_MS, now);
+    return { ok: true, code, id: Number(info.lastInsertRowid) };
+  }).immediate();
+
+  if (!issued.ok) {
+    return issued;
+  }
 
   // 通过短信网关投递（provider 由 SMS_PROVIDER 配置决定）
-  const sent = await sendSms(phone, code, purpose);
+  const sent = await sendSms(phone, issued.code, purpose);
   if (!sent.ok) {
     // 发送失败：删除刚写入的记录，避免用户白等 60 秒重发间隔
-    const newId = insertResult && insertResult.insertId;
-    if (newId) {
-      await pool.query('DELETE FROM verification_codes WHERE id = ?', [newId]);
+    if (issued.id) {
+      await pool.query('DELETE FROM verification_codes WHERE id = ?', [issued.id]);
     }
     return { ok: false, message: sent.message || '短信发送失败，请稍后重试' };
   }
@@ -196,18 +213,27 @@ async function verifyAndConsume(phone, purpose, code) {
     return { ok: false, message: '验证码已过期，请重新获取', meta };
   }
 
-  if (Number(record.attempts) >= MAX_VERIFY_ATTEMPTS) {
-    await pool.query('UPDATE verification_codes SET consumed = 1 WHERE id = ?', [record.id]);
-    return { ok: false, message: '验证码错误次数过多，请重新获取', meta };
-  }
-
+  // 计数与消费必须是单条原子 UPDATE（better-sqlite3 同步语句即 SQLite 写锁内完成）：
+  // 若"先读 attempts/code 再回写"，cluster 多 worker 并发可各自读到旧值，
+  // 绕过 5 次上限爆破 6 位码，或让正确码被两个并发请求双双消费（重放改密）
   if (record.code !== String(code)) {
-    await pool.query('UPDATE verification_codes SET attempts = attempts + 1 WHERE id = ?', [record.id]);
-    const remain = MAX_VERIFY_ATTEMPTS - Number(record.attempts) - 1;
+    const info = getDb()
+      .prepare('UPDATE verification_codes SET attempts = attempts + 1 WHERE id = ? AND consumed = 0 AND attempts < ?')
+      .run(record.id, MAX_VERIFY_ATTEMPTS);
+    if (info.changes === 0) {
+      return { ok: false, message: '验证码错误次数过多，请重新获取', meta };
+    }
+    const cur = getDb().prepare('SELECT attempts FROM verification_codes WHERE id = ?').get(record.id);
+    const remain = Math.max(0, MAX_VERIFY_ATTEMPTS - Number(cur ? cur.attempts : MAX_VERIFY_ATTEMPTS));
     return { ok: false, message: `验证码错误，还可尝试 ${remain} 次`, meta };
   }
 
-  await pool.query('UPDATE verification_codes SET consumed = 1 WHERE id = ?', [record.id]);
+  const consumed = getDb()
+    .prepare('UPDATE verification_codes SET consumed = 1 WHERE id = ? AND consumed = 0 AND attempts < ?')
+    .run(record.id, MAX_VERIFY_ATTEMPTS);
+  if (consumed.changes === 0) {
+    return { ok: false, message: '验证码已失效，请重新获取', meta };
+  }
   return { ok: true, message: '验证成功', meta };
 }
 

@@ -4,8 +4,12 @@ import android.util.Log
 import com.example.healthme.ServerConfig
 import io.socket.client.IO
 import io.socket.client.Socket
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 /**
@@ -68,11 +72,51 @@ class Game24WebSocketManager {
     var onGameEnded: ((Game24Result) -> Unit)? = null
     var onTimerUpdate: ((timeRemaining: Int) -> Unit)? = null
 
-    fun connect(userId: String, username: String) {
+    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private var currentUserId: String? = null
+    private var currentUsername: String? = null
+
+    fun connect(userId: String, username: String) = connectInternal(userId, username, null)
+
+    /**
+     * 建连前先换取一次性 ticket（30s 有效、单次消费；JWT 不进握手/日志）。
+     * onTicketFail 由重连路径传入：取票失败时继续走退避重试而非直接报错。
+     */
+    private fun connectInternal(userId: String, username: String, onTicketFail: (() -> Unit)?) {
+        // 后端要求 auth.userId 与凭证内用户 id 一致：统一取登录态后端 id（路由参数是本地 id）
+        val serverUid = com.example.healthme.auth.TokenStore.getServerUserId()
+        if (serverUid <= 0) {
+            onConnectionError?.invoke("请先登录后再进入联机对局")
+            return
+        }
+        val uid = serverUid.toString()
+        currentUserId = uid
+        currentUsername = username
+        scope.launch {
+            when (val r = com.example.healthme.ApiClient.fetchWsTicket()) {
+                is com.example.healthme.ApiResult.Success -> openSocket(r.data, uid, username)
+                is com.example.healthme.ApiResult.Rejected ->
+                    android.os.Handler(android.os.Looper.getMainLooper()).post {
+                        if (onTicketFail != null) onTicketFail() else onConnectionError?.invoke(r.message)
+                    }
+                com.example.healthme.ApiResult.Unreachable ->
+                    android.os.Handler(android.os.Looper.getMainLooper()).post {
+                        if (onTicketFail != null) onTicketFail() else onConnectionError?.invoke("无法获取连接凭证，请检查网络")
+                    }
+            }
+        }
+    }
+
+    private fun openSocket(ticket: String, userId: String, username: String) {
         try {
+            // 换新 socket 前先摘除旧实例监听，避免旧连接的 disconnect 触发重连
+            socket?.off()
+            socket?.disconnect()
             val opts = IO.Options().apply {
+                // 自动重连会复用已消费的旧 ticket，必须关闭，改走手动 performReconnect（重新取票）
+                reconnection = false
                 transports = arrayOf("websocket")
-                auth = mapOf("userId" to userId, "username" to username, "gameType" to "game24")
+                auth = mapOf("ticket" to ticket, "userId" to userId, "username" to username, "gameType" to "game24")
             }
             val serverUrl: String = ServerConfig.getServerUrl()
             socket = IO.socket(serverUrl as String, opts)
@@ -386,13 +430,13 @@ class Game24WebSocketManager {
      * 执行重连连接
      */
     private fun performReconnect() {
-        try {
-            socket?.connect()
-            Log.d(TAG, "重连连接已发起")
-        } catch (e: Exception) {
-            Log.e(TAG, "重连连接失败", e)
-            startReconnect()
+        val uid = currentUserId ?: run {
+            isReconnecting = false
+            onReconnectFailed?.invoke()
+            return
         }
+        // 旧 ticket 已消费/过期，复用旧握手必失败：重新取票并重建 socket
+        connectInternal(uid, currentUsername ?: "玩家$uid") { startReconnect() }
     }
 
     /**

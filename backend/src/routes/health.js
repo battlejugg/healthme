@@ -1,7 +1,9 @@
 const express = require('express');
 const { body, validationResult, query } = require('express-validator');
 const { pool, getDb } = require('../database/pool');
+const { localTodayStr } = require('../utils/localDate');
 const { authenticateToken } = require('../middleware/auth');
+const { generateAdvice } = require('../services/healthAdvice');
 
 const router = express.Router();
 
@@ -19,6 +21,14 @@ router.get('/steps', [
   query('limit').optional().isInt({ min: 1, max: 100 }).withMessage('limit 范围1-100')
 ], async (req, res) => {
   try {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      return res.status(400).json({
+        success: false,
+        message: errors.array()[0].msg
+      });
+    }
+
     const userId = req.user.userId;
     const { startDate, endDate, limit = 30 } = req.query;
 
@@ -57,7 +67,7 @@ router.get('/steps', [
 router.get('/steps/today', async (req, res) => {
   try {
     const userId = req.user.userId;
-    const today = new Date().toISOString().split('T')[0];
+    const today = localTodayStr();
 
     const [records] = await pool.query(
       'SELECT * FROM step_records WHERE userId = ? AND recordDate = ?',
@@ -158,6 +168,7 @@ router.post('/steps/batch', async (req, res) => {
     }
 
     // 批量插入 - 使用事务
+    const db = getDb();
     const insertStmt = db.prepare(`
       INSERT INTO step_records (userId, steps, distance, calories, recordDate) 
       VALUES (?, ?, ?, ?, ?)
@@ -200,6 +211,14 @@ router.get('/sleep', [
   query('limit').optional().isInt({ min: 1, max: 100 })
 ], async (req, res) => {
   try {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      return res.status(400).json({
+        success: false,
+        message: errors.array()[0].msg
+      });
+    }
+
     const userId = req.user.userId;
     const { startDate, endDate, limit = 30 } = req.query;
 
@@ -384,6 +403,14 @@ router.get('/diet', [
   query('limit').optional().isInt({ min: 1, max: 100 })
 ], async (req, res) => {
   try {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      return res.status(400).json({
+        success: false,
+        message: errors.array()[0].msg
+      });
+    }
+
     const userId = req.user.userId;
     const { startDate, endDate, mealType, limit = 30 } = req.query;
 
@@ -573,6 +600,14 @@ router.get('/light', [
   query('limit').optional().isInt({ min: 1, max: 100 })
 ], async (req, res) => {
   try {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      return res.status(400).json({
+        success: false,
+        message: errors.array()[0].msg
+      });
+    }
+
     const userId = req.user.userId;
     const { startDate, endDate, limit = 30 } = req.query;
 
@@ -752,8 +787,8 @@ router.delete('/light/:id', async (req, res) => {
 router.get('/summary', async (req, res) => {
   try {
     const userId = req.user.userId;
-    const today = new Date().toISOString().split('T')[0];
-    const weekAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+    const today = localTodayStr();
+    const weekAgo = localTodayStr(new Date(Date.now() - 7 * 24 * 60 * 60 * 1000));
 
     // 今日步数
     const [todaySteps] = await pool.query(
@@ -813,9 +848,9 @@ const DAILY_FIELDS = [
 ];
 const BOOL_FIELDS = new Set(['sleepBeforeMidnight', 'breakfastEaten', 'lateNightSnack', 'dentalCleaning']);
 
-let dailyTableReady = false;
-async function ensureDailyTable() {
-  if (dailyTableReady) return;
+// single-flight：并发请求共享同一次建表 Promise，避免冷启动并发初始化竞态
+let dailyInitPromise = null;
+async function initDailyTable() {
   await pool.query(`
     CREATE TABLE IF NOT EXISTS daily_health_records (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -856,12 +891,29 @@ async function ensureDailyTable() {
   );
   const colNames = new Set(cols[0].map((c) => c.name));
   if (!colNames.has('teethBrushings')) {
-    await pool.query('ALTER TABLE daily_health_records ADD COLUMN teethBrushings INTEGER DEFAULT 0');
+    try {
+      await pool.query('ALTER TABLE daily_health_records ADD COLUMN teethBrushings INTEGER DEFAULT 0');
+    } catch {
+      // 跨进程并发：另一 worker 已补列，duplicate column 可安全忽略
+    }
   }
   if (!colNames.has('dentalCleaning')) {
-    await pool.query('ALTER TABLE daily_health_records ADD COLUMN dentalCleaning INTEGER DEFAULT 0');
+    try {
+      await pool.query('ALTER TABLE daily_health_records ADD COLUMN dentalCleaning INTEGER DEFAULT 0');
+    } catch {
+      // 跨进程并发：另一 worker 已补列，duplicate column 可安全忽略
+    }
   }
-  dailyTableReady = true;
+}
+
+function ensureDailyTable() {
+  if (!dailyInitPromise) {
+    dailyInitPromise = initDailyTable().catch((err) => {
+      dailyInitPromise = null; // 失败后允许下次请求重试
+      throw err;
+    });
+  }
+  return dailyInitPromise;
 }
 
 function normalizeDaily(r) {
@@ -954,6 +1006,14 @@ router.get('/daily-records', [
   query('endDate').optional().matches(/^\d{4}-\d{2}-\d{2}$/)
 ], async (req, res) => {
   try {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      return res.status(400).json({
+        success: false,
+        message: errors.array()[0].msg
+      });
+    }
+
     const userId = req.user.userId;
     await ensureDailyTable();
     let sql = 'SELECT * FROM daily_health_records WHERE userId = ?';
@@ -998,6 +1058,244 @@ router.get('/daily-records/stats', async (req, res) => {
     });
   } catch (error) {
     console.error('获取健康备份概况失败:', error);
+    res.status(500).json({ success: false, message: '服务器错误' });
+  }
+});
+
+// ============================================
+// AI 健康建议 API
+// ============================================
+
+// 根据近 N 天健康数据摘要生成 AI 健康建议（LLM 优先，规则兜底）
+router.post('/advice', [
+  body('summary').isObject().withMessage('summary 必须是对象'),
+  body('summary.days').isInt({ min: 1, max: 90 }).withMessage('summary.days 范围1-90'),
+  body('summary.avgVegetableServings').isFloat().withMessage('summary.avgVegetableServings 必须为数值'),
+  body('summary.avgFruitServings').isFloat().withMessage('summary.avgFruitServings 必须为数值'),
+  body('summary.avgWaterGlasses').isFloat().withMessage('summary.avgWaterGlasses 必须为数值'),
+  body('summary.breakfastRate').isFloat({ min: 0, max: 1 }).withMessage('summary.breakfastRate 范围0-1'),
+  body('summary.avgSugarIntake').isFloat().withMessage('summary.avgSugarIntake 必须为数值'),
+  body('summary.avgFriedFoodServings').isFloat().withMessage('summary.avgFriedFoodServings 必须为数值'),
+  body('summary.lateNightSnackRate').isFloat({ min: 0, max: 1 }).withMessage('summary.lateNightSnackRate 范围0-1'),
+  body('summary.avgSunExposureMinutes').isFloat().withMessage('summary.avgSunExposureMinutes 必须为数值'),
+  body('summary.avgSleepHours').isFloat().withMessage('summary.avgSleepHours 必须为数值'),
+  body('summary.avgExerciseMinutes').isFloat().withMessage('summary.avgExerciseMinutes 必须为数值'),
+  body('summary.avgScore').isFloat().withMessage('summary.avgScore 必须为数值'),
+  body('summary.bmi').optional().isFloat().withMessage('summary.bmi 必须为数值'),
+  body('summary.age').optional().isInt({ min: 0, max: 150 }).withMessage('summary.age 范围0-150'),
+  body('summary.gender').optional().isString().withMessage('summary.gender 必须为字符串')
+], async (req, res) => {
+  try {
+    const userId = req.user.userId;
+    const { summary } = req.body;
+
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      return res.status(400).json({
+        success: false,
+        message: errors.array()[0].msg
+      });
+    }
+
+    // 付费门控：查用户 isPaidUser，免费用户仅规则引擎（LLM 有 API 成本）
+    const [userRows] = await pool.query(
+      'SELECT isPaidUser FROM users WHERE id = ?',
+      [userId]
+    );
+    const isPaidUser = userRows.length > 0 && userRows[0].isPaidUser === 1;
+
+    const result = await generateAdvice(summary, userId, isPaidUser);
+
+    res.json({
+      success: true,
+      data: {
+        advice: result.advice,
+        source: result.source,
+        isPaidUser,
+        generatedAt: new Date().toISOString()
+      }
+    });
+
+  } catch (error) {
+    // 限流错误
+    if (error.status === 429) {
+      return res.status(429).json({
+        success: false,
+        message: error.message
+      });
+    }
+    console.error('生成健康建议失败:', error);
+    res.status(500).json({
+      success: false,
+      message: '服务器错误'
+    });
+  }
+});
+
+// ============================================
+// 心理健康——情绪记录 API
+// ============================================
+
+// 懒建表：老库（schema.sql 仅 DB_INIT=1 全量执行）首次访问时补建 mood_records
+let moodTableEnsured = false;
+async function ensureMoodTable() {
+  if (moodTableEnsured) return;
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS mood_records (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      userId INTEGER NOT NULL,
+      date DATE NOT NULL,
+      timestamp INTEGER NOT NULL,
+      mood INTEGER NOT NULL,
+      note TEXT DEFAULT '',
+      tags TEXT DEFAULT '',
+      createdAt DATETIME DEFAULT CURRENT_TIMESTAMP
+    )`);
+  await pool.query('CREATE INDEX IF NOT EXISTS idx_mood_records_userId ON mood_records(userId)');
+  await pool.query('CREATE INDEX IF NOT EXISTS idx_mood_records_date ON mood_records(date)');
+  moodTableEnsured = true;
+}
+
+// 获取情绪记录列表
+router.get('/mental/moods', [
+  query('startDate').optional().isDate().withMessage('startDate 格式错误'),
+  query('endDate').optional().isDate().withMessage('endDate 格式错误'),
+  query('limit').optional().isInt({ min: 1, max: 100 }).withMessage('limit 范围1-100')
+], async (req, res) => {
+  try {
+    await ensureMoodTable();
+    const userId = req.user.userId;
+    const { startDate, endDate, limit = 30 } = req.query;
+
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      return res.status(400).json({ success: false, message: errors.array()[0].msg });
+    }
+
+    let sql = 'SELECT id, date, timestamp, mood, note, tags FROM mood_records WHERE userId = ?';
+    const params = [userId];
+    if (startDate) { sql += ' AND date >= ?'; params.push(startDate); }
+    if (endDate) { sql += ' AND date <= ?'; params.push(endDate); }
+    sql += ' ORDER BY timestamp DESC LIMIT ?';
+    params.push(parseInt(limit));
+
+    const [records] = await pool.query(sql, params);
+    res.json({ success: true, data: records });
+  } catch (error) {
+    console.error('获取情绪记录失败:', error);
+    res.status(500).json({ success: false, message: '服务器错误' });
+  }
+});
+
+// 添加情绪记录
+router.post('/mental/mood', [
+  body('date').isDate().withMessage('date 格式错误'),
+  body('mood').isInt({ min: 1, max: 5 }).withMessage('mood 范围1-5'),
+  body('note').optional().isString().isLength({ max: 500 }).withMessage('note 最多500字'),
+  body('tags').optional().isString().isLength({ max: 200 }).withMessage('tags 最多200字')
+], async (req, res) => {
+  try {
+    await ensureMoodTable();
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      return res.status(400).json({ success: false, message: errors.array()[0].msg });
+    }
+
+    const userId = req.user.userId;
+    const { date, mood, note, tags, timestamp } = req.body;
+    // 客户端可传自己的 timestamp（用于离线写入后双向同步按时间戳去重）；缺省用服务器时间
+    const ts = Number.isFinite(parseInt(timestamp, 10)) && parseInt(timestamp, 10) > 0
+      ? parseInt(timestamp, 10)
+      : Date.now();
+
+    // 幂等：同一 (userId, timestamp) 视为同一条记录，重复推送直接返回原 id，避免同步补传产生重复
+    const [existing] = await pool.query(
+      'SELECT id FROM mood_records WHERE userId = ? AND timestamp = ? LIMIT 1',
+      [userId, ts]
+    );
+    if (existing.length > 0) {
+      return res.status(200).json({
+        success: true,
+        message: '情绪记录已存在',
+        data: { id: existing[0].id }
+      });
+    }
+
+    const [result] = await pool.query(
+      'INSERT INTO mood_records (userId, date, timestamp, mood, note, tags) VALUES (?, ?, ?, ?, ?, ?)',
+      [userId, date, ts, parseInt(mood), note || '', tags || '']
+    );
+
+    res.status(201).json({
+      success: true,
+      message: '情绪记录添加成功',
+      data: { id: result.insertId }
+    });
+  } catch (error) {
+    console.error('添加情绪记录失败:', error);
+    res.status(500).json({ success: false, message: '服务器错误' });
+  }
+});
+
+// 情绪概览：近 N 天平均心情与记录数
+router.get('/mental/summary', [
+  query('days').optional().isInt({ min: 1, max: 365 }).withMessage('days 范围1-365')
+], async (req, res) => {
+  try {
+    await ensureMoodTable();
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      return res.status(400).json({ success: false, message: errors.array()[0].msg });
+    }
+
+    const userId = req.user.userId;
+    const days = parseInt(req.query.days || 7);
+    const since = localTodayStr(new Date(Date.now() - (days - 1) * 86400000));
+
+    const [rows] = await pool.query(
+      'SELECT COUNT(*) AS count, AVG(mood) AS avgMood FROM mood_records WHERE userId = ? AND date >= ?',
+      [userId, since]
+    );
+    const [totalRows] = await pool.query(
+      'SELECT COUNT(*) AS total FROM mood_records WHERE userId = ?',
+      [userId]
+    );
+
+    res.json({
+      success: true,
+      data: {
+        days,
+        sinceDate: since,
+        count: rows[0].count,
+        avgMood: rows[0].avgMood != null ? Math.round(rows[0].avgMood * 100) / 100 : null,
+        total: totalRows[0].total
+      }
+    });
+  } catch (error) {
+    console.error('获取情绪概览失败:', error);
+    res.status(500).json({ success: false, message: '服务器错误' });
+  }
+});
+
+// 删除情绪记录（仅本人）
+router.delete('/mental/mood/:id', async (req, res) => {
+  try {
+    await ensureMoodTable();
+    const userId = req.user.userId;
+    const recordId = req.params.id;
+
+    const [records] = await pool.query(
+      'SELECT id FROM mood_records WHERE id = ? AND userId = ?',
+      [recordId, userId]
+    );
+    if (records.length === 0) {
+      return res.status(404).json({ success: false, message: '记录不存在' });
+    }
+
+    await pool.query('DELETE FROM mood_records WHERE id = ? AND userId = ?', [recordId, userId]);
+    res.json({ success: true, message: '删除成功' });
+  } catch (error) {
+    console.error('删除情绪记录失败:', error);
     res.status(500).json({ success: false, message: '服务器错误' });
   }
 });

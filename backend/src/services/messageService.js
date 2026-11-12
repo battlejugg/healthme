@@ -8,9 +8,9 @@
  */
 const { pool, getDb } = require('../database/pool');
 
-let tableReady = false;
-async function ensureTables() {
-  if (tableReady) return;
+// single-flight：并发请求共享同一次建表 Promise，避免冷启动并发初始化竞态
+let initPromise = null;
+async function initTables() {
   await pool.query(`
     CREATE TABLE IF NOT EXISTS messages (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -39,7 +39,16 @@ async function ensureTables() {
       FOREIGN KEY (publisherId) REFERENCES users(id) ON DELETE CASCADE
     )
   `);
-  tableReady = true;
+}
+
+function ensureTables() {
+  if (!initPromise) {
+    initPromise = initTables().catch((err) => {
+      initPromise = null; // 失败后允许下次请求重试
+      throw err;
+    });
+  }
+  return initPromise;
 }
 
 /**

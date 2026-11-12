@@ -47,7 +47,8 @@ function request(payload, headers) {
         hostname: HOST,
         path: '/',
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...headers, 'Content-Length': Buffer.byteLength(body) },
+        // 必须与 canonicalRequest 中的 content-type 完全一致，否则 TC3 签名校验失败
+        headers: { 'Content-Type': 'application/json; charset=utf-8', ...headers, 'Content-Length': Buffer.byteLength(body) },
         timeout: 8000
       },
       res => {
