@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- debug 构建：允许明文 HTTP（测试者常连局域网 http://IP:9090）；release 仍用 main 的严格配置 -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>
