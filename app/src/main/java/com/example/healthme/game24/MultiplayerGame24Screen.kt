@@ -18,6 +18,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.util.Log
 import androidx.compose.ui.platform.LocalContext
 import com.example.healthme.GameRecordManager
 import kotlinx.coroutines.Dispatchers
@@ -29,6 +30,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun MultiplayerGame24Screen(
     @Suppress("UNUSED_PARAMETER") userId: String,
+    roomId: String = "",
     onBack: () -> Unit,
     wsManager: Game24WebSocketManager
 ) {
@@ -46,12 +48,20 @@ fun MultiplayerGame24Screen(
     var networkLatency by remember { mutableStateOf(-1L) }
     var isReconnecting by remember { mutableStateOf(false) }
     var showReconnectDialog by remember { mutableStateOf(false) }
+    var reconnectFailed by remember { mutableStateOf(false) }
     
     val context = LocalContext.current
     val userIdInt = userId.toIntOrNull() ?: 0
     var gameRecordSaved by remember { mutableStateOf(false) }
 
     LaunchedEffect(userId) {
+        // 进入对局页（房间页已先断开旧连接）：连接成功后发 reconnect_game 接管座位
+        if (roomId.isNotBlank()) {
+            wsManager.onConnectionSuccess = {
+                Log.d("Game24Multi", "连接成功，发送 reconnect_game 接管座位: $roomId")
+                wsManager.reconnectGame(roomId)
+            }
+        }
         wsManager.connect(userId, "玩家$userId")
     }
 
@@ -119,19 +129,23 @@ fun MultiplayerGame24Screen(
         // 连接丢失
         wsManager.onConnectionLost = {
             isReconnecting = true
+            reconnectFailed = false
             showReconnectDialog = true
         }
-        
+
         // 重连成功
         wsManager.onReconnectSuccess = {
             isReconnecting = false
+            reconnectFailed = false
             showReconnectDialog = false
         }
-        
-        // 重连失败
+
+        // 重连失败：对齐掼蛋——保留对话框并给出失败原因与出口，
+        // 避免静默留在已失效（如服务端重启致房间丢失）的对局页
         wsManager.onReconnectFailed = {
             isReconnecting = false
-            showReconnectDialog = false
+            reconnectFailed = true
+            showReconnectDialog = true
         }
         
         // 服务器倒计时同步（权威时间）
@@ -334,19 +348,46 @@ fun MultiplayerGame24Screen(
                     modifier = Modifier.padding(24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Text(
-                        "网络连接已断开",
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        "正在尝试重新连接...",
-                        fontSize = 14.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.height(16.dp))
-                    CircularProgressIndicator()
+                    if (reconnectFailed) {
+                        Text(
+                            "重连失败",
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "对局房间已失效（服务器可能已重启）或网络不可用，可重试或返回大厅",
+                            fontSize = 14.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(16.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            TextButton(onClick = {
+                                reconnectFailed = false
+                                isReconnecting = true
+                                wsManager.connect(userId, "玩家$userId")
+                            }) {
+                                Text("重试")
+                            }
+                            Button(onClick = onBack) {
+                                Text("返回大厅")
+                            }
+                        }
+                    } else {
+                        Text(
+                            "网络连接已断开",
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "正在尝试重新连接...",
+                            fontSize = 14.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(16.dp))
+                        CircularProgressIndicator()
+                    }
                 }
             }
         }

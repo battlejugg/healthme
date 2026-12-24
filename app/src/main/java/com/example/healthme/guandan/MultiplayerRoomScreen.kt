@@ -30,6 +30,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import io.socket.client.Socket
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 
 /**
  * 多人游戏房间选择界面
@@ -51,6 +52,7 @@ fun MultiplayerRoomScreen(
     
     // 使用 mutableStateOf 存储连接状态
     var isConnected by remember { mutableStateOf(false) }
+    var showRoomLostDialog by remember { mutableStateOf(false) }
 
     // 连接WebSocket
     LaunchedEffect(Unit) {
@@ -60,6 +62,30 @@ fun MultiplayerRoomScreen(
             isConnected = success
             if (!success) {
                 errorMessage = "连接服务器失败: $error"
+            }
+        }
+    }
+
+    // 大厅停留态掉线自动重连：在房间/对局中由管理器重连逻辑负责，此处只兜底大厅；
+    // 同时覆盖首次连接失败的自动重试
+    var lobbyReconnecting by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        while (isActive) {
+            delay(3000)
+            // 让大厅连接状态展示跟随真实连接状态
+            isConnected = wsManager.isConnected
+            if (!wsManager.isConnected && currentRoom == null && !lobbyReconnecting) {
+                Log.i("MultiplayerRoom", "大厅停留态检测到掉线，自动重连")
+                lobbyReconnecting = true
+                wsManager.connect(token, serverUserId, username) { success, error ->
+                    lobbyReconnecting = false
+                    isConnected = success
+                    if (success) {
+                        wsManager.getRooms()
+                    } else {
+                        errorMessage = "连接服务器失败: $error"
+                    }
+                }
             }
         }
     }
@@ -166,6 +192,13 @@ fun MultiplayerRoomScreen(
             }
         }
 
+        // 重连失败（如 socketio 进程重启致房间丢失）：明确提示并引导返回房间列表，
+        // 避免房间页静默停留在过期名单上无限等待
+        wsManager.onReconnectFailed = {
+            Log.d("MultiplayerRoom", "重连失败：房间已失效")
+            if (currentRoom != null) showRoomLostDialog = true
+        }
+
         // 获取房间列表
         delay(500)
         wsManager.getRooms()
@@ -173,6 +206,25 @@ fun MultiplayerRoomScreen(
 
     // 如果已进入房间，显示房间等待界面
     if (currentRoom != null) {
+        if (showRoomLostDialog) {
+            AlertDialog(
+                onDismissRequest = { },
+                title = { Text("房间已失效") },
+                text = { Text("服务器可能已重启，房间不存在。请返回房间列表重新创建或加入房间。") },
+                confirmButton = {
+                    Button(onClick = {
+                        showRoomLostDialog = false
+                        currentRoom = null
+                        try { wsManager.leaveRoom() } catch (e: Exception) {
+                            Log.e("MultiplayerRoom", "leaveRoom 异常: ${e.message}")
+                        }
+                        wsManager.getRooms()
+                    }) {
+                        Text("返回房间列表")
+                    }
+                }
+            )
+        }
         MultiplayerRoomWaitScreen(
             navController = navController,
             serverUserId = serverUserId,

@@ -143,6 +143,21 @@ class ChessEngine {
         return board[position.y][position.x]
     }
 
+    // 快照恢复重入：清空棋盘并按服务端权威数据重建棋子（不产生走子记录）
+    fun loadPieces(pieces: List<ChessPiece>) {
+        board = Array(10) { Array<ChessPiece?>(9) { null } }
+        for (piece in pieces) {
+            val pos = piece.position
+            if (!pos.isValid) continue
+            board[pos.y][pos.x] = piece
+        }
+    }
+
+    // 快照恢复重入：设置服务端当前行棋方
+    fun setTurn(color: ChessPieceColor) {
+        currentTurn = color
+    }
+
     // 验证移动是否合法
     fun isValidMove(from: ChessPosition, to: ChessPosition): Boolean {
         if (!from.isValid || !to.isValid) return false

@@ -218,6 +218,7 @@ class Game24WebSocketManager {
                     // 服务器返回的字段是 "id" 而不是 "roomId"
                     val roomId = data.optString("id", data.optString("roomId", dataStr))
                     Log.d(TAG, "解析出的房间ID: $roomId")
+                    lastRoomId = roomId
                     val roomState = parseRoomState(data)
                     _roomState.value = roomState
                     Log.d(TAG, "调用 onRoomCreated 回调, roomId: $roomId")
@@ -234,6 +235,7 @@ class Game24WebSocketManager {
                 try {
                     val data = JSONObject(args.firstOrNull()?.toString() ?: "{}")
                     val roomState = parseRoomState(data)
+                    if (roomState.roomId.isNotBlank()) lastRoomId = roomState.roomId
                     _roomState.value = roomState
                     onJoinedRoom?.invoke(roomState)
                 } catch (e: Exception) {
@@ -366,6 +368,18 @@ class Game24WebSocketManager {
     }
 
     /**
+     * 进入对局页/断线重连后接管原座位：服务端按 userId 找回玩家并重发当前对局状态
+     */
+    fun reconnectGame(roomId: String) {
+        if (roomId.isBlank()) return
+        lastRoomId = roomId
+        Log.i(TAG, "发送 reconnect_game 请求: roomId=$roomId")
+        socket?.emit("reconnect_game", JSONObject().apply {
+            put("roomId", roomId)
+        }.toString())
+    }
+
+    /**
      * 启动心跳保活
      */
     private fun startHeartbeat() {
@@ -378,6 +392,14 @@ class Game24WebSocketManager {
                 if (missedHeartbeats >= MAX_MISSED_HEARTBEATS) {
                     Log.w(TAG, "心跳超时：连续 $MAX_MISSED_HEARTBEATS 次无响应，判定断线")
                     stopHeartbeat()
+                    // 兜底：部分场景（如服务端重启后 polling 报错方式不同）不触发 EVENT_DISCONNECT，
+                    // 这里主动判定断线并走重连流程
+                    _isConnected.value = false
+                    socket?.close()
+                    if (!isReconnecting) {
+                        startReconnect()
+                    }
+                    onConnectionLost?.invoke()
                     return
                 }
                 lastPingTime = System.currentTimeMillis()

@@ -31,6 +31,15 @@ object KeepAliveController {
 
     private val lock = Any()
     private val activeConnections = mutableSetOf<String>()
+    // 服务启动/停止统一投递到主线程：startForegroundService 的 5s 超时按主线程
+    // 处理 Service 消息计，从 OkHttp 线程直接调用会在主线程繁忙（联机首帧渲染）时
+    // 超时崩溃；且与 release 的 stopService 存在启动竞态
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    // 服务是否已完成 startForeground：未就绪时 release 不得 stopService
+    // （启动挂起期间被 stop 会触发 ForegroundServiceDidNotStartInTimeException），
+    // 改由服务 onStartCommand 末尾发现无活跃连接时自行 stopSelf
+    @Volatile
+    internal var serviceReady = false
 
     /** 当前是否有活跃对局连接（供内存策略判断是否收缩缓存） */
     fun hasActiveConnections(): Boolean = synchronized(lock) { activeConnections.isNotEmpty() }
@@ -44,14 +53,18 @@ object KeepAliveController {
         }
         Log.d(TAG, "acquire($name)，活跃连接=${activeConnections}")
         if (start) {
-            try {
-                ContextCompat.startForegroundService(
-                    context,
-                    Intent(context, GameForegroundService::class.java)
-                )
-            } catch (e: Exception) {
-                // Android 12+ 后台启动前台服务受限：连接本身不受影响，仅失去层级提升
-                Log.w(TAG, "启动前台服务失败（可能处于后台启动限制）", e)
+            val app = context.applicationContext
+            mainHandler.post {
+                serviceReady = false
+                try {
+                    ContextCompat.startForegroundService(
+                        app,
+                        Intent(app, GameForegroundService::class.java)
+                    )
+                } catch (e: Exception) {
+                    // Android 12+ 后台启动前台服务受限：连接本身不受影响，仅失去层级提升
+                    Log.w(TAG, "启动前台服务失败（可能处于后台启动限制）", e)
+                }
             }
         }
     }
@@ -65,10 +78,14 @@ object KeepAliveController {
         }
         Log.d(TAG, "release($name)，活跃连接=${activeConnections}")
         if (stop) {
-            try {
-                context.stopService(Intent(context, GameForegroundService::class.java))
-            } catch (e: Exception) {
-                Log.w(TAG, "停止前台服务失败", e)
+            val app = context.applicationContext
+            mainHandler.post {
+                if (!serviceReady) return@post // 服务尚未就绪：由其 onStartCommand 自行 stopSelf
+                try {
+                    app.stopService(Intent(app, GameForegroundService::class.java))
+                } catch (e: Exception) {
+                    Log.w(TAG, "停止前台服务失败", e)
+                }
             }
         }
     }
@@ -102,8 +119,18 @@ class GameForegroundService : Service() {
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
             ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
         ServiceCompat.startForeground(this, KeepAliveController.NOTIFICATION_ID, notification, type)
+        KeepAliveController.serviceReady = true
+        // 启动挂起期间连接已全部释放：立即自停（release 对未就绪服务不下发 stopService）
+        if (!KeepAliveController.hasActiveConnections()) {
+            stopSelf()
+        }
         // 被系统回收后不自动重建：重建时已无对局上下文，由下次 acquire 重新拉起
         return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        KeepAliveController.serviceReady = false
+        super.onDestroy()
     }
 
     private fun createChannel() {

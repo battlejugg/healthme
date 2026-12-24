@@ -23,7 +23,7 @@ import androidx.compose.ui.unit.sp
 fun Game24RoomScreen(
     userId: String,
     onBack: () -> Unit,
-    onGameStart: () -> Unit,
+    onGameStart: (String) -> Unit,
     wsManager: Game24WebSocketManager
 ) {
     val isConnected by wsManager.isConnected.collectAsState()
@@ -36,6 +36,7 @@ fun Game24RoomScreen(
     var joinRoomId by remember { mutableStateOf("") }
     var showJoinDialog by remember { mutableStateOf(false) }
     var shouldStartGame by remember { mutableStateOf(false) }
+    var showRoomLostDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(userId) {
         wsManager.connect(userId, "玩家$userId")
@@ -58,7 +59,10 @@ fun Game24RoomScreen(
         }
         wsManager.onJoinedRoom = { state ->
             Log.d("Game24Room", "onJoinedRoom 回调触发, state: $state")
-            // 已加入房间，roomState 会自动更新
+            // 中途加入进行中的对局：直接进对局页（对局页会发 reconnect_game 接管座位）
+            if (state.isStarted) {
+                shouldStartGame = true
+            }
         }
         wsManager.onRoomUpdate = { state ->
             Log.d("Game24Room", "onRoomUpdate 回调触发, isStarted: ${state.isStarted}")
@@ -70,12 +74,33 @@ fun Game24RoomScreen(
             Log.d("Game24Room", "onGameStarted 回调触发")
             shouldStartGame = true
         }
+        // 断线重连成功后主动发 reconnect_game 探活：
+        // 房间仍在 → reconnected + room_update 刷新名单；
+        // 房间已失效（如 socketio 进程重启）→ reconnect_failed → 明确提示，避免房主无限等待
+        wsManager.onConnectionSuccess = {
+            val rid = wsManager.roomState.value?.roomId
+            if (!rid.isNullOrBlank()) {
+                Log.d("Game24Room", "重连成功，reconnect_game 探活: $rid")
+                wsManager.reconnectGame(rid)
+            } else {
+                // 大厅停留态重连成功：刷新房间列表
+                wsManager.getRooms()
+            }
+        }
+        wsManager.onReconnectFailed = {
+            Log.d("Game24Room", "重连失败：房间已失效")
+            showRoomLostDialog = true
+        }
     }
 
     LaunchedEffect(shouldStartGame) {
         if (shouldStartGame) {
-            Log.d("Game24Room", "shouldStartGame=true, 调用 onGameStart")
-            onGameStart()
+            val roomId = roomState?.roomId ?: ""
+            // 对齐掼蛋：先断开房间页连接，避免僵尸 manager 重连抢回座位；
+            // 对局页的新连接通过 reconnect_game 接管座位
+            wsManager.disconnect()
+            Log.d("Game24Room", "shouldStartGame=true, roomId=$roomId, 调用 onGameStart")
+            onGameStart(roomId)
         }
     }
 
@@ -229,6 +254,25 @@ fun Game24RoomScreen(
                 dismissButton = {
                     OutlinedButton(onClick = { showJoinDialog = false }) {
                         Text("取消")
+                    }
+                }
+            )
+        }
+
+        // 房间失效提示（重连后服务端已无此房间，如 socketio 进程重启）
+        if (showRoomLostDialog) {
+            AlertDialog(
+                onDismissRequest = { },
+                title = { Text("房间已失效") },
+                text = { Text("服务器可能已重启，房间不存在。请返回大厅重新创建或加入房间。") },
+                confirmButton = {
+                    Button(onClick = {
+                        try { wsManager.leaveRoom() } catch (e: Exception) {
+                            Log.e("Game24Room", "leaveRoom 异常: ${e.message}")
+                        }
+                        onBack()
+                    }) {
+                        Text("返回大厅")
                     }
                 }
             )

@@ -153,12 +153,13 @@ class GuandanWebSocketManager {
                 Log.w(TAG, "EVENT_DISCONNECT 触发 - 连接已断开, reason=${args.contentToString()}")
                 isConnected = false
                 
-                // 如果是游戏中掉线，尝试自动重连
-                if (wasInGame && lastRoomId != null && !isReconnecting) {
-                    Log.i(TAG, "检测到游戏中掉线，准备自动重连 (房间: $lastRoomId)")
+                // 在房间中掉线（含房间等待页）自动重连；
+                // leaveRoom/disconnect 会清空 lastRoomId，不会误触发
+                if (lastRoomId != null && !isReconnecting) {
+                    Log.i(TAG, "检测到房间掉线，准备自动重连 (房间: $lastRoomId)")
                     startReconnect()
-                } else if (!wasInGame) {
-                    Log.i(TAG, "非游戏状态掉线，不自动重连")
+                } else if (lastRoomId == null) {
+                    Log.i(TAG, "非房间状态掉线，不自动重连")
                 }
                 
                 // 通知 UI 层连接已丢失
@@ -328,6 +329,13 @@ class GuandanWebSocketManager {
                     Log.w(TAG, "心跳超时：连续 $MAX_MISSED_HEARTBEATS 次无响应，判定断线")
                     onHeartbeatTimeout?.invoke()
                     stopHeartbeat()
+                    // 服务端重启等场景下 polling 传输可能不触发 EVENT_DISCONNECT，此处兜底走重连流程
+                    isConnected = false
+                    socket?.close()
+                    if (lastRoomId != null && !isReconnecting) {
+                        startReconnect()
+                    }
+                    onConnectionLost?.invoke()
                     return
                 }
                 Log.d(TAG, "发送心跳保活 (第 $missedHeartbeats 次)")
@@ -494,6 +502,8 @@ class GuandanWebSocketManager {
         socket?.on("room_created") { args ->
             val data = args.firstOrNull()
             currentRoom = parseRoom(data)
+            // 建房者同样记录房间上下文，保证房间等待页掉线后能自动重连
+            currentRoom?.id?.let { setGameContext(it, inGame = wasInGame) }
             listeners["room_created"]?.forEach { it(data) }
         }
 

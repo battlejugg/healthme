@@ -41,11 +41,11 @@ function moveRuleOk(pieces, fromX, fromY, toX, toY, piece) {
     case 'advisor':
       if (!(dx === 1 && dy === 1)) return false;
       return inPalace(toX, toY, color);
-    case 'elephant':
+    case 'bishop':
       if (!(dx === 2 && dy === 2)) return false;
       if (!inOwnArea(toX, toY, color)) return false;
       return !pieceAt(pieces, (fromX + toX) / 2, (fromY + toY) / 2);
-    case 'horse': {
+    case 'knight': {
       if (!((dx === 1 && dy === 2) || (dx === 2 && dy === 1))) return false;
       // 马腿：从起点向目标方向的正交邻格
       const legX = dx === 2 ? fromX + Math.sign(toX - fromX) : fromX;
@@ -93,7 +93,7 @@ function isAttacked(pieces, x, y, byColor) {
         if ((adx === 1 && ady === 0) || (adx === 0 && ady === 1)) return true;
         if (p.x === x && betweenCount(pieces, p.x, p.y, x, y) === 0) return true;
         break;
-      case 'horse': {
+      case 'knight': {
         if (!((adx === 1 && ady === 2) || (adx === 2 && ady === 1))) break;
         const legX = adx === 2 ? p.x + Math.sign(dx) : p.x;
         const legY = ady === 2 ? p.y + Math.sign(dy) : p.y;
@@ -107,7 +107,7 @@ function isAttacked(pieces, x, y, byColor) {
         if (crossed && dy === 0 && adx === 1) return true; // 过河横向
         break;
       }
-      // advisor/elephant 永远到不了对方九宫，不构成将军
+      // advisor/bishop 永远到不了对方九宫，不构成将军
       default:
         break;
     }
@@ -146,4 +146,51 @@ function validateChessMove(pieces, fromX, fromY, toX, toY, color) {
   return { ok: true };
 }
 
-module.exports = { validateChessMove, isAttacked, moveRuleOk };
+/**
+ * 枚举 color 方全部合法走法（含禁送将终验），供托管代走选步使用。
+ * 返回 [{ fromX, fromY, toX, toY, capturedType }]
+ */
+function enumerateLegalMoves(pieces, color) {
+  const moves = [];
+  for (const p of pieces) {
+    if (p.color !== color) continue;
+    for (let y = 0; y <= 9; y++) {
+      for (let x = 0; x <= 8; x++) {
+        if (x === p.x && y === p.y) continue;
+        if (!moveRuleOk(pieces, p.x, p.y, x, y, p)) continue;
+        const check = validateChessMove(pieces, p.x, p.y, x, y, color);
+        if (!check.ok) continue;
+        const target = pieceAt(pieces, x, y);
+        moves.push({
+          fromX: p.x, fromY: p.y, toX: x, toY: y,
+          capturedType: target ? target.type : null
+        });
+      }
+    }
+  }
+  return moves;
+}
+
+const PIECE_VALUE = { rook: 9, cannon: 5, knight: 4, advisor: 2, bishop: 2, pawn: 1 };
+
+/**
+ * 托管代走选步（简单启发式）：
+ * 能吃掉对方将/帅的杀着 > 吃子价值最高 > 随机合法步。
+ * 返回走法对象，无合法步返回 null（困毙）。
+ */
+function chooseAutoMove(pieces, color) {
+  const moves = enumerateLegalMoves(pieces, color);
+  if (!moves.length) return null;
+  const kill = moves.find((m) => m.capturedType === 'king');
+  if (kill) return kill;
+  let best = null;
+  let bestVal = 0;
+  for (const m of moves) {
+    const v = m.capturedType ? (PIECE_VALUE[m.capturedType] || 0) : 0;
+    if (v > bestVal) { bestVal = v; best = m; }
+  }
+  if (best) return best;
+  return moves[Math.floor(Math.random() * moves.length)];
+}
+
+module.exports = { validateChessMove, isAttacked, moveRuleOk, enumerateLegalMoves, chooseAutoMove };

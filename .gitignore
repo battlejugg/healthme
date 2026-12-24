@@ -9,6 +9,11 @@ captures/
 .externalNativeBuild/
 .cxx/
 
+# 本地工具链与临时脚本（勿入库）
+jdk/
+android-sdk/
+backend/seed_tmp*.cjs
+
 # 日志文件
 *.log
 *.txt
@@ -110,3 +115,6 @@ test_*.py
 *.swp
 *.swo
 *#
+
+# MT5 交易助手（独立子项目，不纳入本仓库）
+trading_assistant/

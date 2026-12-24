@@ -67,6 +67,14 @@ class ChessMultiplayerViewModel : ViewModel() {
     var drawRequestedByOpponent by mutableStateOf(false)
         private set
 
+    // 托管状态（服务端掉线/回合超时自动代走，重连后交还控制权）
+    var opponentHosting by mutableStateOf(false)
+        private set
+    var turnRemaining by mutableStateOf<Int?>(null)
+        private set
+    var hostingNotice by mutableStateOf<String?>(null)
+        private set
+
     // WebSocket 管理器
     private var webSocketManager: ChessWebSocketManager? = null
 
@@ -115,31 +123,50 @@ class ChessMultiplayerViewModel : ViewModel() {
                 opponentName = "对手 ${payload.playerId?.take(6) ?: ""}"
             }
             ChessWsEvent.OPPONENT_LEFT -> {
-                opponentName = "对手已离开"
-                if (!isGameOver) {
-                    isGameOver = true
-                    winner = myColor
-                    gameResultMessage = "对手离开，你获胜！"
-                    showGameOverDialog = true
-                    saveGameRecord(GameResult.WIN)
+                // 掉线不再判胜：服务端保留座位进入托管，回合超时自动代走，重连后交还控制权
+                opponentName = "对手掉线（托管中）"
+                opponentHosting = true
+                hostingNotice = "对手掉线，已进入托管；回合超时由系统代走，重连后自动恢复"
+            }
+            ChessWsEvent.HOSTING -> {
+                if (payload.playerId != playerId) {
+                    opponentHosting = payload.hosting
+                    opponentName = if (payload.hosting) "对手掉线（托管中）" else "对手已重连"
+                    hostingNotice = if (payload.hosting)
+                        "对手掉线，已进入托管" else "对手已重连，恢复手动操作"
                 }
+            }
+            ChessWsEvent.TURN_COUNTDOWN -> {
+                turnRemaining = payload.remaining
             }
             ChessWsEvent.GAME_START -> {
                 waitingForOpponent = false
+                // 快照恢复重入：服务端携带权威棋盘，重建本地引擎局面
+                if (payload.boardPieces.isNotEmpty()) applyServerBoard(payload)
                 isMyTurn = engine.currentTurn == myColor
             }
             ChessWsEvent.OPPONENT_MOVE -> {
-                // 后端会把走法广播给双方，忽略自己发出的走法（本地已应用）
-                if (payload.playerId != playerId) {
+                // 后端会把走法广播给双方，自己手动发出的走法本地已应用可忽略；
+                // 例外：托管系统代走自己的棋（auto 且来源是自己）本地未应用，需补上
+                val isOpponentMove = payload.playerId != playerId
+                val isMyAutoMove = payload.auto && payload.playerId == playerId
+                if (isOpponentMove || isMyAutoMove) {
                     val from = ChessPosition(payload.fromX, payload.fromY)
                     val to = ChessPosition(payload.toX, payload.toY)
                     if (engine.movePiece(from, to)) {
                         moveHistory = engine.moveHistory.toList()
-                        isMyTurn = true
+                        isMyTurn = engine.currentTurn == myColor
+                        selectedPosition = null
+                        validMoves = emptyList()
                         saveGameRecord(GameResult.ONGOING)
                         checkGameState()
                     }
                 }
+                if (payload.auto) {
+                    hostingNotice = if (isMyAutoMove)
+                        "回合超时，系统已代你走了一步" else "对手处于托管，系统已代走"
+                }
+                turnRemaining = null
             }
             ChessWsEvent.DRAW_REQUEST -> {
                 drawRequestedByOpponent = true
@@ -241,10 +268,43 @@ class ChessMultiplayerViewModel : ViewModel() {
                 selectedPosition = null
                 validMoves = emptyList()
                 isMyTurn = false
+                turnRemaining = null
                 saveGameRecord(GameResult.ONGOING)
                 checkGameState()
             }
         }
+    }
+
+    /**
+     * 快照恢复重入：用服务端权威棋盘重建本地引擎
+     * （gameState 全量同步的客户端侧兜底，仅 gameStart 携带 board 时触发）
+     */
+    private fun applyServerBoard(payload: ChessWsEventPayload) {
+        engine.setupBoard()
+        val pieces = ArrayList<ChessPiece>()
+        for (p in payload.boardPieces) {
+            val type = when (p.get("type")?.asString) {
+                "king" -> ChessPieceType.KING
+                "advisor" -> ChessPieceType.ADVISOR
+                "bishop" -> ChessPieceType.ELEPHANT
+                "knight" -> ChessPieceType.HORSE
+                "rook" -> ChessPieceType.ROOK
+                "cannon" -> ChessPieceType.CANNON
+                "pawn" -> ChessPieceType.PAWN
+                else -> continue
+            }
+            val color = if (p.get("color")?.asString == "black") ChessPieceColor.BLACK else ChessPieceColor.RED
+            val x = p.get("x")?.asInt ?: continue
+            val y = p.get("y")?.asInt ?: continue
+            pieces.add(ChessPiece(type = type, color = color, position = ChessPosition(x, y)))
+        }
+        engine.loadPieces(pieces)
+        when (payload.currentTurn) {
+            "red" -> engine.setTurn(ChessPieceColor.RED)
+            "black" -> engine.setTurn(ChessPieceColor.BLACK)
+        }
+        moveHistory = engine.moveHistory.toList()
+        checkGameState()
     }
 
     private fun checkGameState() {
@@ -335,7 +395,7 @@ class ChessMultiplayerViewModel : ViewModel() {
 enum class ChessWsEvent {
     CONNECTED, DISCONNECTED, JOINED, OPPONENT_JOINED, OPPONENT_LEFT,
     GAME_START, OPPONENT_MOVE, DRAW_REQUEST,
-    DRAW_REJECTED, GAME_OVER, ERROR
+    DRAW_REJECTED, GAME_OVER, HOSTING, TURN_COUNTDOWN, ERROR
 }
 
 /**
@@ -352,7 +412,12 @@ data class ChessWsEventPayload(
     val currentTurn: String? = null,  // chessMove 广播后的行棋方
     val winner: String? = null,       // gameOver: red/black/null(和棋)
     val reason: String? = null,       // gameOver: resign/draw/checkmate
-    val message: String? = null       // error
+    val message: String? = null,      // error
+    val boardPieces: List<JsonObject> = emptyList(), // gameStart(快照重入): 服务端权威棋盘
+    val moveCount: Int = 0,           // gameStart(快照重入): 服务端已走步数
+    val auto: Boolean = false,        // chessMove: 托管自动代走
+    val hosting: Boolean = false,     // hosting: true=进入托管 false=重连交还
+    val remaining: Int = 0            // turnCountdown: 本回合剩余秒数
 )
 
 class ChessWebSocketManager {
@@ -512,7 +577,18 @@ class ChessWebSocketManager {
                     ChessWsEvent.OPPONENT_LEFT,
                     playerId = data?.get("playerId")?.asString
                 )
-                "gameStart" -> ChessWsEventPayload(ChessWsEvent.GAME_START)
+                "gameStart" -> {
+                    val piecesArr = data?.getAsJsonObject("board")?.getAsJsonArray("pieces")
+                    val boardPieces = if (piecesArr != null) {
+                        (0 until piecesArr.size()).map { piecesArr.get(it).asJsonObject }
+                    } else emptyList()
+                    ChessWsEventPayload(
+                        ChessWsEvent.GAME_START,
+                        currentTurn = data?.get("currentTurn")?.asString,
+                        boardPieces = boardPieces,
+                        moveCount = data?.get("moveCount")?.asInt ?: 0
+                    )
+                }
                 "chessMove" -> {
                     val from = data?.getAsJsonObject("from")
                     val to = data?.getAsJsonObject("to")
@@ -523,9 +599,20 @@ class ChessWebSocketManager {
                         fromY = from?.get("y")?.asInt ?: 0,
                         toX = to?.get("x")?.asInt ?: 0,
                         toY = to?.get("y")?.asInt ?: 0,
-                        currentTurn = data?.get("currentTurn")?.asString
+                        currentTurn = data?.get("currentTurn")?.asString,
+                        auto = data?.get("auto")?.asBoolean ?: false
                     )
                 }
+                "hosting" -> ChessWsEventPayload(
+                    ChessWsEvent.HOSTING,
+                    playerId = data?.get("playerId")?.asString,
+                    hosting = data?.get("hosting")?.asBoolean ?: false
+                )
+                "turnCountdown" -> ChessWsEventPayload(
+                    ChessWsEvent.TURN_COUNTDOWN,
+                    currentTurn = data?.get("currentTurn")?.asString,
+                    remaining = data?.get("remaining")?.asInt ?: 0
+                )
                 "gameOver" -> ChessWsEventPayload(
                     ChessWsEvent.GAME_OVER,
                     playerId = data?.get("resignedPlayer")?.asString,

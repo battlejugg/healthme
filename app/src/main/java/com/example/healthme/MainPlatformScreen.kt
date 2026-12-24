@@ -238,7 +238,9 @@ fun MainPlatformScreen(userId: Int, onLogout: () -> Unit = {}) {
                 com.example.healthme.game24.Game24RoomScreen(
                     userId = uid.toString(),
                     onBack = { navController.popBackStack() },
-                    onGameStart = { navController.navigate("game24_multiplayer_game/$uid/0/玩家$uid/room1") },
+                    onGameStart = { roomId ->
+                        navController.navigate("game24_multiplayer_game/$uid/0/玩家$uid/${android.net.Uri.encode(roomId)}")
+                    },
                     wsManager = wsManager
                 )
             }
@@ -252,8 +254,10 @@ fun MainPlatformScreen(userId: Int, onLogout: () -> Unit = {}) {
                 )
             ) {
                 val wsManager = remember { com.example.healthme.game24.Game24WebSocketManager() }
+                val uid = it.arguments?.getString("serverUserId") ?: "0"
                 com.example.healthme.game24.MultiplayerGame24Screen(
-                    userId = it.arguments?.getString("serverUserId") ?: "0",
+                    userId = uid,
+                    roomId = it.arguments?.getString("roomId") ?: "",
                     onBack = { navController.popBackStack() },
                     wsManager = wsManager
                 )

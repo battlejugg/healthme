@@ -31,12 +31,18 @@ fun ChessMultiplayerScreen(
     val waitingForOpponent = viewModel.waitingForOpponent
     val connectionError = viewModel.connectionError
     val drawRequestedByOpponent = viewModel.drawRequestedByOpponent
+    val opponentHosting = viewModel.opponentHosting
+    val turnRemaining = viewModel.turnRemaining
+    val hostingNotice = viewModel.hostingNotice
 
     var showResignDialog by remember { mutableStateOf(false) }
 
     // 进入界面即加入匹配房间
+    // 象棋 WS 的 playerId 必须与后端凭证（ws-ticket 内的 userId）同源，
+    // 否则服务端按"玩家身份与登录令牌不一致"拒绝连接；本地 Room id 与后端 id 不同源
     LaunchedEffect(userId) {
-        viewModel.joinRoom(playerId = "user-$userId")
+        val serverUserId = com.example.healthme.auth.TokenStore.getServerUserId()
+        viewModel.joinRoom(playerId = "user-${if (serverUserId > 0) serverUserId else userId}")
     }
 
     Scaffold(
@@ -73,8 +79,20 @@ fun ChessMultiplayerScreen(
                 isConnected = isConnected,
                 opponentName = opponentName,
                 isMyTurn = isMyTurn,
-                waitingForOpponent = waitingForOpponent
+                waitingForOpponent = waitingForOpponent,
+                opponentHosting = opponentHosting,
+                turnRemaining = if (isMyTurn && !isGameOver) turnRemaining else null
             )
+
+            // 托管状态提示
+            if (hostingNotice != null && isConnected && !isGameOver) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = hostingNotice!!,
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.tertiary
+                )
+            }
 
             // 连接错误提示
             if (connectionError != null) {
@@ -174,7 +192,9 @@ fun ConnectionStatusBar(
     isConnected: Boolean,
     opponentName: String,
     isMyTurn: Boolean,
-    waitingForOpponent: Boolean
+    waitingForOpponent: Boolean,
+    opponentHosting: Boolean = false,
+    turnRemaining: Int? = null
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -208,14 +228,28 @@ fun ConnectionStatusBar(
             } else {
                 Column {
                     Text(
-                        text = "对手: $opponentName",
+                        text = if (opponentHosting) "对手: $opponentName · 托管中" else "对手: $opponentName",
                         fontSize = 14.sp
                     )
-                    Text(
-                        text = if (isMyTurn) "你的回合" else "对手回合",
-                        fontSize = 12.sp,
-                        color = if (isMyTurn) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = if (isMyTurn) "你的回合" else "对手回合",
+                            fontSize = 12.sp,
+                            color = if (isMyTurn) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        // 回合托管倒计时（服务端权威，仅最后 10 秒推送）
+                        if (turnRemaining != null && turnRemaining > 0) {
+                            Text(
+                                text = "${turnRemaining}s 后自动代走",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
                 }
             }
         }

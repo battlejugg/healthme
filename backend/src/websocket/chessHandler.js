@@ -6,7 +6,7 @@ const jwt = require('jsonwebtoken');
 const WebSocket = require('ws');
 const { isJtiRevoked } = require('../services/sessionService');
 const { consumeTicket } = require('../services/wsTicketService');
-const { validateChessMove } = require('./chessRules');
+const { validateChessMove, chooseAutoMove } = require('./chessRules');
 const chessRoomStore = require('./chessRoomStore');
 require('dotenv').config();
 
@@ -14,6 +14,10 @@ const rooms = new Map(); // roomId -> ChessRoom
 
 // 掉线座位宽限期：全员离线超过该时长后清理房间与快照
 const SEAT_GRACE_MS = 30 * 60 * 1000;
+
+// 托管：回合超时后服务端代走；最后 10s 广播倒计时提醒
+const TURN_TIMEOUT_MS = 60000;
+const COUNTDOWN_WARN_S = 10;
 
 // 过期房间清理：每 60s 扫一次超宽限的快照/内存房间
 setInterval(() => {
@@ -50,8 +54,11 @@ class ChessRoom {
       currentTurn: 'red',
       moveHistory: [],
       isGameOver: false,
-      winner: null
+      winner: null,
+      started: false,        // 是否已开局（gameStart 已广播）
+      turnDeadline: null     // 当前回合托管代走截止时间（epoch ms，随快照持久化）
     };
+    this.turnTimer = null; // 瞬态回合计时器，不入快照
   }
 
   getInitialBoard() {
@@ -105,6 +112,8 @@ class ChessRoom {
         const old = existing.ws;
         existing.ws = ws;
         if (old) { try { old.close(4000, 'replaced by reconnect'); } catch (e) {} }
+        // 掉线托管期间重连成功：通知双方交还控制权
+        this.broadcast({ type: 'hosting', data: { playerId, hosting: false } });
       }
       this.emptySince = null;
       return existing.color;
@@ -178,7 +187,8 @@ class ChessRoom {
     if (this.players.length < 2) {
       return { success: false, message: '对局尚未开始' };
     }
-    if (this.gameState.moveHistory.length === 0 && !this.allPlayersReady()) {
+    const started = this.gameState.started || this.gameState.moveHistory.length > 0;
+    if (!started && !this.allPlayersReady()) {
       return { success: false, message: '对局尚未开始' };
     }
     if (this.gameState.isGameOver) {
@@ -258,6 +268,80 @@ class ChessRoom {
       }
     };
   }
+
+  // ===== 托管：回合计时与超时自动代走 =====
+
+  startTurnTimer() {
+    this.stopTurnTimer();
+    this.gameState.turnDeadline = Date.now() + TURN_TIMEOUT_MS;
+    this.turnTimer = setInterval(() => this.turnTick(), 1000);
+  }
+
+  stopTurnTimer() {
+    if (this.turnTimer) {
+      clearInterval(this.turnTimer);
+      this.turnTimer = null;
+    }
+  }
+
+  turnTick() {
+    // 对局已结束或房间已被回收：停止计时器（cleanupExpired 删内存房间后由此兜底清理）
+    if (this.gameState.isGameOver || rooms.get(this.roomId) !== this) {
+      this.stopTurnTimer();
+      return;
+    }
+    const remaining = Math.max(0, Math.ceil((this.gameState.turnDeadline - Date.now()) / 1000));
+    if (remaining <= 0) {
+      this.autoMove();
+      return;
+    }
+    if (remaining <= COUNTDOWN_WARN_S) {
+      this.broadcast({
+        type: 'turnCountdown',
+        data: { currentTurn: this.gameState.currentTurn, remaining }
+      });
+    }
+  }
+
+  autoMove() {
+    const color = this.gameState.currentTurn;
+    const seat = this.players.find(p => p.color === color);
+    if (!seat) {
+      this.stopTurnTimer();
+      return;
+    }
+    const move = chooseAutoMove(this.gameState.board.pieces, color);
+    if (!move) {
+      // 困毙：无合法可走即判负
+      this.stopTurnTimer();
+      finishGame(this, color === 'red' ? 'black' : 'red', 'stalemate');
+      return;
+    }
+    const result = this.makeMove(seat.playerId, move.fromX, move.fromY, move.toX, move.toY);
+    if (!result.success) {
+      // 理论上仅门槛未过（如刚恢复 ready）时发生：顺延一个周期再试
+      this.startTurnTimer();
+      return;
+    }
+    this.broadcast({
+      type: 'chessMove',
+      data: {
+        playerId: seat.playerId,
+        auto: true,
+        from: { x: move.fromX, y: move.fromY },
+        to: { x: move.toX, y: move.toY },
+        currentTurn: this.gameState.currentTurn,
+        isGameOver: this.gameState.isGameOver,
+        winner: this.gameState.winner
+      }
+    });
+    if (this.gameState.isGameOver) {
+      finishGame(this, this.gameState.winner, 'checkmate');
+    } else {
+      chessRoomStore.saveRoom(this);
+      this.startTurnTimer();
+    }
+  }
 }
 
 async function handleChessConnection(ws, req) {
@@ -331,6 +415,10 @@ async function handleChessConnection(ws, req) {
     if (snap) {
       room = new ChessRoom(roomId);
       Object.assign(room.gameState, snap.gameState);
+      // 旧快照无 started 字段：已有步数说明必然开过局
+      if (!room.gameState.started && room.gameState.moveHistory.length > 0) {
+        room.gameState.started = true;
+      }
       room.players = (snap.players || []).map(p => ({ ws: null, playerId: p.playerId, color: p.color, ready: false }));
       // 恢复的座位全部离线：若无快照旧值则从现在起计宽限期，
       // 否则 emptySince 恒为 null，该房间将永不超期（内存与 DB 行永久泄漏）
@@ -379,6 +467,25 @@ async function handleChessConnection(ws, req) {
   // 发送当前游戏状态
   ws.send(JSON.stringify(room.getGameState()));
 
+  // 重入进行中的对局（进程重启后快照恢复、或内存中对方座位离线期间重连）：
+  // 客户端本地引擎仍是初始棋盘，gameState 不被消费，需补发权威 gameStart
+  // （携带棋盘与步数）驱动客户端重建局面，否则永久卡"等待对手加入"
+  if (room.gameState.moveHistory.length > 0) {
+    const state = room.getGameState().data;
+    ws.send(JSON.stringify({
+      type: 'gameStart',
+      data: {
+        board: state.board,
+        currentTurn: state.currentTurn,
+        moveCount: state.moveHistory.length
+      }
+    }));
+    // 重启进程/快照恢复的进行中对局：托管计时器是瞬态的，需重建（deadline 重置为完整 60s）
+    if (!room.gameState.isGameOver && !room.turnTimer) {
+      room.startTurnTimer();
+    }
+  }
+
   // 处理消息
   ws.on('message', (message) => {
     try {
@@ -407,6 +514,11 @@ async function handleChessConnection(ws, req) {
       type: 'playerLeft',
       data: { playerId }
     });
+    // 掉线进入托管：不立即代走，统一等回合超时（容忍网络抖动/秒回），重连后交还控制权
+    room.broadcast({
+      type: 'hosting',
+      data: { playerId, hosting: true }
+    });
   });
 
   // error 兜底：ws 未注册 error 监听时 socket 异常会抛到进程级，直接崩掉 ws-server
@@ -422,6 +534,7 @@ async function handleChessConnection(ws, req) {
 
 // 统一对局结束路径：广播 gameOver → 结果落 game_records → 删快照与内存房间
 async function finishGame(room, winnerColor, reason, extra = {}) {
+  room.stopTurnTimer();
   room.gameState.isGameOver = true;
   room.gameState.winner = winnerColor;
   room.broadcast({ type: 'gameOver', data: { winner: winnerColor, reason, ...extra } });
@@ -445,10 +558,16 @@ async function handleChessMessage(ws, room, playerId, data) {
 
       // 检查是否所有玩家都准备好了
       if (room.allPlayersReady()) {
+        room.gameState.started = true;
         room.broadcast({
           type: 'gameStart',
           data: room.getGameState().data
         });
+        // 开局启动托管回合计时（重复 ready 触发的二次 gameStart 不重置计时）
+        if (!room.turnTimer) {
+          room.startTurnTimer();
+          chessRoomStore.saveRoom(room);
+        }
       }
       break;
 
@@ -475,6 +594,8 @@ async function handleChessMessage(ws, room, playerId, data) {
           await finishGame(room, room.gameState.winner, 'checkmate');
         } else {
           chessRoomStore.saveRoom(room);
+          // 玩家赶在超时前落子：重启本回合托管计时
+          room.startTurnTimer();
         }
       } else {
         // 发送错误消息给玩家

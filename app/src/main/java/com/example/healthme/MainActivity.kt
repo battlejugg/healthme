@@ -293,7 +293,9 @@ class MainActivity : ComponentActivity() {
                         com.example.healthme.game24.Game24RoomScreen(
                             userId = uid,
                             onBack = { nav.popBackStack() },
-                            onGameStart = { nav.navigate("game24_multiplayer_game/$uid/0/玩家$uid/room1") },
+                            onGameStart = { roomId ->
+                                nav.navigate("game24_multiplayer_game/$uid/0/玩家$uid/${android.net.Uri.encode(roomId)}")
+                            },
                             wsManager = wsManager
                         )
                     }
@@ -313,6 +315,7 @@ class MainActivity : ComponentActivity() {
                         val wsManager = remember { com.example.healthme.game24.Game24WebSocketManager() }
                         com.example.healthme.game24.MultiplayerGame24Screen(
                             userId = serverUserId,
+                            roomId = roomId,
                             onBack = { nav.popBackStack() },
                             wsManager = wsManager
                         )

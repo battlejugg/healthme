@@ -252,12 +252,8 @@ function guandanTick(room) {
     emitToGuandanPlayer(room, p, 'timer_update', { timeRemaining: remaining });
   }
   if (remaining <= 0) {
-    // 超时：手牌为空的座位直接结算，否则自动不出
-    if (!game.hands[game.currentSeat].length) {
-      guandanGameOver(room, game.currentSeat);
-      return;
-    }
-    guandanPass(room, game.currentSeat, true);
+    // 超时进入托管出牌：领出出最小单张、能压则压、压不住才过；空手由 bot 内部按出完结算
+    guandanBotPlay(room);
   }
 }
 
@@ -403,6 +399,8 @@ function guandanPlay(room, seat, cards) {
 function guandanPass(room, seat, auto) {
   const game = room.game;
   if (!game || game.currentSeat !== seat) return;
+  // 领出时不能过（必须出牌）：防 passCount/lastPlaySeat 错乱导致回合卡死
+  if (!game.lastPlay || game.lastPlaySeat === seat) return;
   game.passCount++;
   const player = room.players[seat];
   for (const p of guandanHumans(room)) {
@@ -615,6 +613,10 @@ function handleGuandan(socket) {
     if (!room || room.status !== 'playing' || !room.game) return;
     const me = findGuandanPlayer(room, socket);
     if (!me || room.game.currentSeat !== me.seat) return;
+    const g = room.game;
+    if (!g.lastPlay || g.lastPlaySeat === me.seat) {
+      return socket.emit('error', { message: '轮到你领出，必须出牌' });
+    }
     guandanPass(room, me.seat, false);
   });
 
