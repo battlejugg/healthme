@@ -16,6 +16,9 @@ fun LoginScreen(navController: NavController) {
     var phone by remember { mutableStateOf("") }
     var loginPassword by remember { mutableStateOf("") }
     var msg by remember { mutableStateOf("") }
+    // 未登录也可改服务器地址：外网测试者拿到隧道地址后直接粘贴使用
+    var showServerDialog by remember { mutableStateOf(false) }
+    var serverInput by remember { mutableStateOf(ServerConfig.getServerUrl()) }
     val scope = rememberCoroutineScope()
     // 延迟获取数据库实例，不阻塞首次渲染
     val db by lazy {
@@ -135,6 +138,45 @@ fun LoginScreen(navController: NavController) {
             onClick = { navController.navigate("recover") },
             modifier = Modifier.fillMaxWidth()
         ) { Text("忘记密码？") }
+        TextButton(
+            onClick = { serverInput = ServerConfig.getServerUrl(); showServerDialog = true },
+            modifier = Modifier.fillMaxWidth()
+        ) { Text("服务器设置（当前：${ServerConfig.getServerUrl()}）", style = MaterialTheme.typography.bodySmall) }
+        if (showServerDialog) {
+            AlertDialog(
+                onDismissRequest = { showServerDialog = false },
+                title = { Text("服务器地址") },
+                text = {
+                    Column {
+                        TextField(
+                            value = serverInput,
+                            onValueChange = { serverInput = it },
+                            singleLine = true,
+                            label = { Text("http(s)://主机:端口") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text("留空恢复构建默认地址", style = MaterialTheme.typography.bodySmall)
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        val url = serverInput.trim()
+                        if (url.isEmpty()) {
+                            ServerConfig.resetToDefault()
+                            msg = "已恢复默认地址"
+                        } else if (url.startsWith("http://") || url.startsWith("https://")) {
+                            ServerConfig.setServerUrl(url)
+                            msg = "已保存，重新登录生效"
+                        } else {
+                            msg = "地址需以 http:// 或 https:// 开头"
+                        }
+                        showServerDialog = false
+                    }) { Text("保存") }
+                },
+                dismissButton = { TextButton(onClick = { showServerDialog = false }) { Text("取消") } }
+            )
+        }
         if (msg.isNotEmpty()) Text(msg, color = MaterialTheme.colorScheme.error)
     }
 }
