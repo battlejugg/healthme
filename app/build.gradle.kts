@@ -38,8 +38,10 @@ android {
         debug {
             isDebuggable = true
             buildConfigField("Boolean", "DEBUG_MODE", "true")
-            // 开发环境：本机局域网后端（与 Windows 计划任务 HealthMe-Backend 端口一致）
-            buildConfigField("String", "SERVER_URL", "\"http://10.0.2.2:9090\"")
+            // 开发环境默认后端：模拟器回环占位地址；真机调试用环境变量 HEALTHME_SERVER_URL 注入局域网地址，
+            // 或安装后在 App 设置页覆盖（不硬编码个人局域网 IP，避免公开仓库泄露内网地址）
+            val debugServerUrl = System.getenv("HEALTHME_SERVER_URL") ?: "http://10.0.2.2:9090"
+            buildConfigField("String", "SERVER_URL", "\"$debugServerUrl\"")
         }
         release {
             isMinifyEnabled = false

@@ -13,7 +13,7 @@ object ServerConfig {
 
     /**
      * 默认后端地址由构建类型决定（见 app/build.gradle.kts 的 buildConfigField SERVER_URL）：
-     *  - debug  ：本机局域网地址 http://10.0.2.2:9090
+     *  - debug  ：默认 http://10.0.2.2:9090（模拟器回环），真机用 HEALTHME_SERVER_URL 构建变量或设置页覆盖
      *  - release：正式域名 https://your-domain.com（发布前替换）
      * 后端房间状态保存在单实例内存中，认证与 WebSocket 均必须固定同一实例，不做多实例轮询。
      */

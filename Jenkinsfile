@@ -2,7 +2,7 @@ pipeline {
     agent any
     
     environment {
-        SERVER_URL = 'http://10.0.2.2:9090'
+        SERVER_URL = 'http://your-server:9090'
         SERVER_PATH = "${WORKSPACE}/mock_server"
     }
     

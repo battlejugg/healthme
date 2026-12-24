@@ -12,7 +12,7 @@ const config = {
     maxConcurrent: parseInt(process.argv.find(a => a.startsWith('--max='))?.split('=')[1]) || 2000,
     stepSize: parseInt(process.argv.find(a => a.startsWith('--step='))?.split('=')[1]) || 100,
     durationPerLevel: parseInt(process.argv.find(a => a.startsWith('--duration='))?.split('=')[1]) || 30,
-    serverUrl: process.argv.find(a => a.startsWith('--url='))?.split('=')[1] || 'http://10.0.2.2:9090',
+    serverUrl: process.argv.find(a => a.startsWith('--url='))?.split('=')[1] || 'http://localhost:9090',
     autoRestart: process.argv.includes('--auto-restart'),
     serverPath: process.argv.find(a => a.startsWith('--server-path='))?.split('=')[1] || path.join(__dirname),
     reportFile: path.join(__dirname, 'logs', 'stress-test-report.txt'),

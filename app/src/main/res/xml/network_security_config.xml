@@ -2,13 +2,12 @@
 <!--
   网络安全配置：
   - 默认禁止明文 HTTP（release 走 HTTPS/WSS）
-  - 仅对开发环境局域网主机放行明文（debug 构建使用 http://10.0.2.2:9090）
+  - 仅对开发环境主机放行明文（debug 构建默认 http://10.0.2.2:9090，真机局域网地址经 HEALTHME_SERVER_URL 注入时需临时在此追加对应 IP 条目）
   发布前替换正式域名后，可移除 domain 例外条目。
 -->
 <network-security-config>
     <base-config cleartextTrafficPermitted="false" />
     <domain-config cleartextTrafficPermitted="true">
-        <domain includeSubdomains="false">10.0.2.2</domain>
         <domain includeSubdomains="false">10.0.2.2</domain>
     </domain-config>
 </network-security-config>
